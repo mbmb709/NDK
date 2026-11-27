@@ -1,7 +1,2 @@
-# WatchMint Rewards
-Standalone Android project on watchmint-build; main remains unchanged.
-- Debug APK: official sample ads, application ID com.watchmint.rewards.test. Use this for testing and never repeatedly view or click live ads yourself.
-- Release APK: real publisher-provided AdMob IDs, application ID com.watchmint.rewards. Temporarily signed with the CI debug key for sideloading; not a Play-ready signed release. Live delivery is subject to AdMob approval, consent and inventory.
-- Virtual points are non-transferable, redeemable only for app themes, and never redeemable for cash or gift cards. No payouts.
-- Optional maths quiz, local balance/history. No Google login or Firebase yet.
-- Before public distribution: configure AdMob privacy messages, publish privacy policy, verify ad placement and app readiness, use your own signing/upload key, and complete Google Play requirements.
+# RIFT//SHIFT – Neon Survival
+Native Android Canvas shooter with optional rewarded Google AdMob test ads. Drag to move; auto-fire; SHIFT swaps polarity; NOVA clears shots and damages enemies at full energy. Same-color enemy projectiles charge energy, opposite color hurts. Survive waves; bosses every fifth wave. Earn credits and spend them on permanent upgrades, weapons and skins. Optional rewarded ad doubles one completed run's credits. No cashouts or real purchases. Progress is local. Before release create a new AdMob app and rewarded unit for com.riftshift.survival, configure privacy messages, set production IDs and use proper release signing. Never test by repeatedly viewing live ads. This branch is isolated from WatchMint and main.
