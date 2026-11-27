@@ -1,1 +1,2 @@
-# NDK
+# WatchMint Rewards — test build
+Standalone test branch; main remains unchanged. All ad IDs are official Google sample IDs, including release configuration on this public branch. No cash value, cashout, or real ad revenue. Local storage only. Optional quiz and points redeemable for themes. For testing only, not a production app. Use Actions > Build WatchMint test APK to download the APK artifact. Production IDs are not stored here.
