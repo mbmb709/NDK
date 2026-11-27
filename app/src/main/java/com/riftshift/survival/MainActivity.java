@@ -165,7 +165,7 @@ public class MainActivity extends Activity {
         void menu(Canvas c){text(c,"R I F T / / S H I F T",240,116,39,WHITE,true);text(c,"N E O N   S U R V I V A L",240,149,18,CY,true);
             ship(c,240,269,77,CY,skin);p.setColor(MG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);c.drawCircle(240,269,102,p);p.setStyle(Paint.Style.FILL);
             text(c,"CREDITS  "+credits,240,392,22,GOLD,true);text(c,"BEST SCORE  "+best,240,423,18,MUTED,true);
-            button(c,"START RUN",48,455,432,520,CY,true);button(c,"HANGAR / UPGRADES",48,535,432,596,GOLD,true);button(c,"HOW TO PLAY",48,611,432,665,WHITE,true);button(c,"AD PRIVACY",48,680,432,723,MUTED,true);text(c,"v0.1  •  test ads  •  offline gameplay",240,772,14,MUTED,true);
+            button(c,"START RUN",48,455,432,520,CY,true);button(c,"HANGAR / UPGRADES",48,535,432,596,GOLD,true);button(c,"HOW TO PLAY",48,611,432,665,WHITE,true);button(c,"AD PRIVACY",48,680,432,723,MUTED,true);text(c,BuildConfig.DEBUG ? "v0.1.1  •  test ads  •  offline gameplay" : "v0.1.1  •  offline gameplay",240,772,14,MUTED,true);
         }
         int upgradeCost(int i){return 35+levels[i]*30+levels[i]*levels[i]*12;}
         int weaponCost(int i){return i==1?160:280;}
