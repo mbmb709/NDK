@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         setContentView(scroll); scroll.requestApplyInsets();
         root.addView(text("WATCHMINT",14,accent,true));
         root.addView(text("Rewards",32,c("#152921"),true));
-        root.addView(text("TEST BUILD • no real ad revenue",13,accent,true));
+        if (BuildConfig.DEBUG) root.addView(text("TEST BUILD • no real ad revenue",13,accent,true));
         LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(18),dp(15),dp(18),dp(15));
         GradientDrawable shape = new GradientDrawable(); shape.setColor(accent); shape.setCornerRadius(dp(18)); card.setBackground(shape);
         card.addView(text("Your balance",14,Color.WHITE,false));
@@ -79,10 +79,9 @@ public class MainActivity extends Activity {
         retry = button("Check ad availability",() -> { if (!consent.canRequestAds()) requestConsent(); else startAds(); });
         status = text("Checking ad privacy settings…",14,accent,false); root.addView(status);
         button("Themes",this::themes); button("Reward history",this::history);
-        Button payout = button("PayPal withdrawals • unavailable",() -> {}); payout.setEnabled(false);
         root.addView(text("Points cannot be transferred or redeemed for cash, gift cards or other real-world value.",13,c("#45594F"),false));
         privacy = button("Ad privacy choices",this::privacyOptions);
-        button("About & privacy",() -> new AlertDialog.Builder(this).setTitle("About WatchMint").setMessage("Quiz and virtual points are stored on this device. Google AdMob provides optional ads and may process data for advertising. Use Ad privacy choices when available. No accounts or cash payments in this test version.").setPositiveButton("OK",null).show());
+        button("About & privacy",() -> new AlertDialog.Builder(this).setTitle("About WatchMint").setMessage("Quiz and virtual points are stored on this device. Google AdMob provides optional ads and may process data for advertising. Use Ad privacy choices when available. No accounts or cash payments. Points have no monetary value.").setPositiveButton("OK",null).show());
         updateBalance(); refreshButtons();
         if (ad != null) status.setText("Ad ready."); else if (loading) status.setText("Loading ad…"); else if (ready) status.setText("Check ad availability when you want to watch.");
     }

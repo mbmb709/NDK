@@ -6,15 +6,23 @@ android {
         applicationId 'com.watchmint.rewards'
         minSdk 24
         targetSdk 36
-        versionCode 1
-        versionName '0.1.0'
-        manifestPlaceholders = [admobAppId: 'ca-app-pub-3940256099942544~3347511713']
-        buildConfigField 'String', 'REWARDED_ID', '"ca-app-pub-3940256099942544/5224354917"'
+        versionCode 2
+        versionName '0.1.1'
     }
     buildFeatures { buildConfig true }
     buildTypes {
-        debug { applicationIdSuffix '.test' }
-        release { minifyEnabled false }
+        debug {
+            applicationIdSuffix '.test'
+            manifestPlaceholders = [admobAppId: 'ca-app-pub-3940256099942544~3347511713']
+            buildConfigField 'String', 'REWARDED_ID', '"ca-app-pub-3940256099942544/5224354917"'
+        }
+        release {
+            minifyEnabled false
+            // Temporary CI key for sideloading only. Use a private upload key for Play distribution.
+            signingConfig signingConfigs.debug
+            manifestPlaceholders = [admobAppId: 'ca-app-pub-5171990230769236~6550429920']
+            buildConfigField 'String', 'REWARDED_ID', '"ca-app-pub-5171990230769236/3232846492"'
+        }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
