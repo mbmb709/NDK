@@ -16,6 +16,7 @@ int main(){
  for(size_t i=0;i<a.size();++i){bass[i]=.45f*std::sin(2*std::numbers::pi_v<float>*120*i/sfx::rate);treble[i]=.12f*std::sin(2*std::numbers::pi_v<float>*2400*i/sfx::rate);target[i]=bass[i]+treble[i];}
  std::vector<sfx::Atom> two;sfx::addAtoms(two,1,bass,96,48,speeds);sfx::addAtoms(two,2,treble,96,48,speeds);
  auto combined=sfx::match(target,two,96,8,0,48,.92f,.12f);
- assert(!combined.events.empty());bool high=false;for(auto& e:combined.events)if(e.id==2&&e.gain>.012f)high=true;assert(high);
+ assert(!combined.events.empty());
+ bool stagger=false;for(size_t i=1;i<combined.events.size();++i){int delta=combined.events[i].timeMs-combined.events[i-1].timeMs;if(delta>0&&delta!=24)stagger=true;}assert(stagger);bool high=false;for(auto& e:combined.events)if(e.id==2&&e.gain>.012f)high=true;assert(high);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

@@ -83,11 +83,16 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
 }
 Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity){
  Result out;size_t n=size_t(rate)*frameMs/1000;if(!n||bank.empty())return out;
- overlapMs=std::clamp(overlapMs,0,frameMs/2);size_t hop=std::max<size_t>(1,n-size_t(rate)*overlapMs/1000);
+ overlapMs=std::clamp(overlapMs,0,frameMs/2);// Stagger smaller groups: no single 48 ms clock for all voices.
+ const size_t baseHop=std::max<size_t>(1,(n-size_t(rate)*overlapMs/1000)/2);
+ const std::array<int,11> jitter{0,3,-4,2,-1,5,-3,1,-2,4,-5};
  // Maintain the actual low-rate overlap residual rather than fitting each frame in isolation.
  std::vector<float> mixed(a.size(),0.f);
  double total=0,error=0;std::vector<size_t> previous;
- for(size_t p=0;p<a.size();p+=hop){
+ size_t p=0,frameIndex=0;
+ for(;p<a.size();){
+  const size_t hop=std::max<size_t>(rate/100,int(baseHop)+jitter[frameIndex++%jitter.size()]*rate/1000);
+  struct Advance { size_t& p;size_t hop;~Advance(){p+=hop;} } advance{p,hop};
   size_t len=std::min(n,a.size()-p);auto target=spectrum(a,p,len);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto sr=spectrum(remain,0,n);emphasize(remain);auto wr=wave(remain,0,n);
   float initial=dot(sr,sr),winit=wdot(wr,wr);
   total+=winit;if(initial<1e-12f||winit<1e-7f){previous.clear();continue;}
@@ -105,7 +110,8 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   float totalMag=0;for(size_t z=0;z<sr.size();++z)totalMag+=std::max(0.f,sr[z]);
   for(int band=0;band<4;++band){
    float energy=0;for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k)energy+=sr[s*bands+k];
-   float weight=1.f/std::sqrt(std::max({energy,totalMag*.025f,1e-12f}));
+   const float priority[4]={.80f,1.f,1.15f,1.40f};
+   float weight=priority[band]/std::sqrt(std::max({energy,totalMag*.018f,1e-12f}));
    for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;weights[z]=weight;targetMag[z]=std::sqrt(std::max(0.f,sr[z]))*weight;}
    if(energy<totalMag*.002f)continue;
    std::vector<Pair> region;region.reserve(bank.size());
@@ -125,7 +131,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,b.spec[z]))*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
-  const float waveWeight=.30f/std::max(frameEnergy,1e-8f),specWeight=.70f/specEnergy;
+  const float waveWeight=.40f/std::max(frameEnergy,1e-8f),specWeight=.60f/specEnergy;
   std::vector<size_t> used;
   for(int j=0;j<layers;++j){
    size_t best=candidates.size();float bestGain=0,bestScore=0;
@@ -133,7 +139,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
     if(std::find(used.begin(),used.end(),ci)!=used.end())continue;auto& c=candidates[ci];auto& b=bank[c.index];
     float d=0;for(size_t k=0;k<len;++k)d+=remain[k]*c.pcm[k];
     float combined=waveWeight*d+specWeight*dot(spectralResidual,c.mag);float norm=waveWeight*c.norm+specWeight*c.magNorm;if(combined<=0||norm<=0)continue;float g=std::clamp(combined/norm,0.f,1.f);float q=2*g*combined-g*g*norm;
-    for(auto k:previous){auto& old=bank[k];if(old.id==b.id&&old.pitch==b.pitch&&std::abs(c.start-old.startMs-int(hop*1000/rate*b.speed))<=frameMs/2){q*=1+continuity;break;}}
+    for(auto k:previous){auto& old=bank[k];if(old.id==b.id&&old.pitch==b.pitch&&std::abs(c.start-old.startMs-int(baseHop*1000/rate*b.speed))<=frameMs/2){q*=1+continuity;break;}}
     if(q>bestScore){bestScore=q;bestGain=g;best=ci;}
    }
    if(best==candidates.size()||bestScore<.0004f||bestGain<.012f)break;
@@ -156,12 +162,12 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   previous=std::move(chosen);error+=wdot(wave(remain,0,n),wave(remain,0,n));
  }
  double e=0,d=0;for(size_t k=0;k<a.size();++k){e+=double(a[k])*a[k];double delta=a[k]-mixed[k];d+=delta*delta;}out.fit=e>0?std::clamp(1-d/e,0.,1.):1.;// Match the slow loudness envelope rather than leaving regular grain-level volume holes.
- const size_t block=rate/20;std::vector<float> ratios((a.size()+block-1)/block,1.f);
- for(size_t j=0;j<ratios.size();++j){size_t lo=j*block,hi=std::min(a.size(),lo+block);double x=0,y=0;for(size_t k=lo;k<hi;++k){x+=double(a[k])*a[k];y+=double(mixed[k])*mixed[k];}ratios[j]=std::clamp(float(std::sqrt((x+1e-6)/(y+1e-6))),.65f,1.35f);}
+ const size_t block=rate/80;std::vector<float> ratios((a.size()+block-1)/block,1.f);
+ for(size_t j=0;j<ratios.size();++j){size_t lo=j*block,hi=std::min(a.size(),lo+block);double x=0,y=0;for(size_t k=lo;k<hi;++k){x+=double(a[k])*a[k];y+=double(mixed[k])*mixed[k];}ratios[j]=std::clamp(float(std::sqrt((x+1e-6)/(y+1e-6))),.60f,1.55f);}
  auto raw=ratios;for(size_t j=0;j<ratios.size();++j){float s=0,w=0;for(int off=-2;off<=2;++off){auto k=std::clamp<long long>(static_cast<long long>(j)+off,0,static_cast<long long>(raw.size())-1);float g=3-std::abs(off);s+=g*raw[k];w+=g;}ratios[j]=s/w;}
  std::map<int,std::shared_ptr<const std::vector<float>>> sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
  std::fill(mixed.begin(),mixed.end(),0.f);
- for(auto& ev:out.events){size_t j=std::min(ratios.size()-1,size_t(ev.timeMs)*rate/1000/block);ev.gain=std::min(1.f,ev.gain*ratios[j]);renderEvent(mixed,*sources.at(ev.id),ev);}
+ for(auto& ev:out.events){size_t j=std::min(ratios.size()-1,size_t(ev.timeMs+int((ev.endMs-ev.startMs)/(2*ev.speed)))*rate/1000/block);ev.gain=std::min(1.f,ev.gain*ratios[j]);renderEvent(mixed,*sources.at(ev.id),ev);}
  normalizeMix(out,mixed);return out;
 }
 void normalizeMix(Result& result,const std::vector<float>& mix){

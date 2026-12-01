@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -68,6 +69,19 @@ void saveDiagnostics(fs::path const& dir,std::map<int,fs::path> const& files,std
  auto zip=utils::file::Zip::create(nativeDir/"SFX-diagnostics.zip");if(zip.isErr())throw std::runtime_error("Cannot create diagnostics ZIP");
  auto archive=std::move(zip).unwrap();
  for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv"}){auto added=archive.addFrom(nativeDir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
+ // Include only used native effects in this local, user-exported diagnostic archive.
+ // Never include the imported source file, and never upload anything automatically.
+ std::set<int> used;for(auto const& e:result.events)used.insert(e.id);
+ fs::create_directories(dir/"sfx",ec);
+ for(int id:used){
+  auto found=files.find(id);if(found==files.end())continue;
+  auto name="s"+std::to_string(id)+".ogg";auto local=dir/"sfx"/name;
+  ec.clear();fs::copy_file(found->second,local,fs::copy_options::overwrite_existing,ec);
+  if(ec){log::warn("Could not copy diagnostic SFX {}",id);continue;}
+  auto added=archive.addFrom(nativeDir/"sfx"/name.c_str(),"sfx");
+  fs::remove(local,ec);
+  if(added.isErr())log::warn("Could not archive diagnostic SFX {}",id);
+ }
 }
 void notice(std::string const& msg){FLAlertLayer::create("SFX Rebuilder",msg.c_str(),"OK")->show();}
 int idFor(fs::path const& file){auto s=file.stem().string();if(s.empty()||s[0]!='s')return 0;s.erase(0,1);if(s.empty()||s.size()>8||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))return 0;return std::stoi(s);}
@@ -92,7 +106,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
         auto serial=m_fields->serial;auto diagnostics=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
         auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
-        constexpr int frame=96,layers=20,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
+        constexpr int frame=96,layers=8,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
         async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
