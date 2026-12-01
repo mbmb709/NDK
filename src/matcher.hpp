@@ -9,7 +9,7 @@ constexpr int rate=24000,bands=112,slices=3,fftSize=4096,wavePoints=512;
 using Spectrum=std::array<float,bands*slices>;
 using Wave=std::array<float,wavePoints>;
 using Speeds=std::array<float,13>;
-struct Atom { int id,startMs,endMs,pitch; Spectrum spec; float norm; Wave wave; float waveNorm; float speed; std::shared_ptr<const std::vector<float>> source; };
+struct Atom { int id,startMs,endMs,pitch; Spectrum spec; float norm; Spectrum magnitude; float magnitudeNorm; float speed; std::shared_ptr<const std::vector<float>> source; };
 struct Event { int id,timeMs,startMs,endMs,lane,pitch,fadeIn,fadeOut; float gain,speed; int sourceDuration; };
 using BandValues=std::array<double,4>;
 struct Quality { BandValues target{},actual{},bandScore{}; double waveform=0,score=0,timbre=0,targetPeak=0,actualPeak=0,targetRms=0,actualRms=0; };

@@ -77,7 +77,8 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
    auto spec=spectrum(pcm,0,pcm.size());float norm=dot(spec,spec);auto w=wave(pcm,0,pcm.size());float wn=wdot(w,w);
    if(norm<1e-12f||wn<1e-8f)continue;
    if(bank.size()>=90000)throw std::runtime_error("SFX index exceeds the device memory safety limit. Use a smaller local library.");
-   bank.push_back({id,start,start+sourceMs,2*pi-12,spec,norm,w,wn,speed,source});
+   Spectrum magnitude{};for(size_t z=0;z<spec.size();++z)magnitude[z]=std::sqrt(std::max(0.f,spec[z]));float magnitudeNorm=std::sqrt(std::max(dot(magnitude,magnitude),1e-12f));
+   bank.push_back({id,start,start+sourceMs,2*pi-12,spec,norm,magnitude,magnitudeNorm,speed,source});
   }
  }
 }
@@ -256,8 +257,8 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   total+=winit;if(initial<1e-12f||winit<1e-7f){previous.clear();continue;}
   // Shortlist plausible timbres once, then optimize actual wave correlation and spectrum jointly.
   using Pair=std::pair<float,size_t>;std::vector<Pair> shortlist;shortlist.reserve(bank.size());
-  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float d=0,norm=0;for(size_t z=0;z<sr.size();++z){d+=std::sqrt(std::max(0.f,sr[z]*b.spec[z]));norm+=b.spec[z];}
-   float q=d/std::sqrt(std::max(norm,1e-12f));
+  Spectrum residualMagnitude{};for(size_t z=0;z<sr.size();++z)residualMagnitude[z]=std::sqrt(std::max(0.f,sr[z]));
+  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(residualMagnitude,b.magnitude)/b.magnitudeNorm;
    if(q>0)shortlist.emplace_back(q,i);}
   size_t keep=std::min<size_t>(80,shortlist.size());
   if(keep<shortlist.size())std::nth_element(shortlist.begin(),shortlist.begin()+keep,shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});
