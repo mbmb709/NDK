@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.16",
+  "version": "v0.1.17",
   "developer": "SFX Lab",
-  "description": "Adaptive harmonic-aware reconstruction, source-continuity matching and moderate bass playback compensation."
+  "description": "Adaptive multi-band SFX reconstruction with harmonic continuity, robust timing and peak protection, automatic quality diagnostics."
 }

@@ -5,16 +5,16 @@
 #include <memory>
 #include <functional>
 namespace sfx {
-constexpr int rate=24000,bands=160,slices=3,fftSize=4096,wavePoints=512;
+constexpr int rate=24000,bands=192,slices=3,fftSize=4096,wavePoints=512;
 using Spectrum=std::array<float,bands*slices>;
 using Wave=std::array<float,wavePoints>;
 using Speeds=std::array<float,13>;
 struct Atom { int id,startMs,endMs,pitch; Spectrum magnitude; float magnitudeNorm; float speed; std::shared_ptr<const std::vector<float>> source; };
 struct Event { int id,timeMs,startMs,endMs,lane,pitch,fadeIn,fadeOut; float gain,speed; int sourceDuration; };
 using BandValues=std::array<double,4>;
-struct Quality { BandValues target{},actual{},bandScore{}; double waveform=0,score=0,timbre=0,targetPeak=0,actualPeak=0,targetRms=0,actualRms=0; };
+struct Quality { BandValues target{},actual{},bandScore{}; double waveform=0,score=0,timbre=0,targetPeak=0,actualPeak=0,targetRms=0,actualRms=0,envelope=0,multiscale=0,stressPeak=0,bassCompensationDb=0; };
 struct Tuning { BandValues priority{1,1,1,1}; double waveformWeight=.40; double bassPower=1.; };
-struct Result { std::vector<Event> events; double fit=0; bool capped=false; Quality quality{}; int attempts=0; bool accepted=false; };
+struct Result { std::vector<Event> events; double fit=0; bool capped=false; Quality quality{}; int attempts=0; bool accepted=false; double stressPeak=0; };
 inline constexpr double requiredQuality=.99;
 Quality compareAudio(const std::vector<float>& original,const std::vector<float>& reconstructed);
 Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress={});

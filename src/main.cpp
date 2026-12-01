@@ -94,15 +94,16 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.16\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.17\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
- report+="\nPlayback compensation: bass target +0.72 dB (experimental).\nDetailed middle bands:\n";
+ report+=fmt::format("\nAdaptive playback compensation: bass target {:+.2f} dB (experimental).\nDetailed middle bands:\n",q.bassCompensationDb);
  report+=row("Low-mid (150-500 Hz)",q.target[1],q.actual[1]);
  report+=row("Mid (500-2000 Hz)",q.target[2],q.actual[2]);
  report+=fmt::format("Strict waveform/frequency score: {:.2f}% (not perceptual similarity)\n",q.score*100);
  report+=fmt::format("Detailed spectral magnitude similarity: {:.2f}% (not perceptual similarity)\nPeak: original {:.3f} | reconstructed {:.3f}\nRMS: original {:.4f} | reconstructed {:.4f}\n",100*q.timbre,q.targetPeak,q.actualPeak,q.targetRms,q.actualRms);
+ report+=fmt::format("Multiscale spectral similarity: {:.2f}%\n20 ms RMS envelope similarity: {:.2f}%\nPeak with simulated trigger timing jitter: {:.3f}\n",100*q.multiscale,100*q.envelope,q.stressPeak);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }

@@ -16,7 +16,8 @@ static Raw fft(const std::vector<float>& a,size_t start,size_t len){
     Raw p{};if(!len)return p;
     for(size_t i=0;i<len;++i){float w=.5f-.5f*std::cos(2.f*std::numbers::pi_v<float>*(i+.5f)/len);x[i]=a[start+i]*w;}
     for(unsigned i=1,j=0;i<fftSize;++i){unsigned b=fftSize>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j)std::swap(x[i],x[j]);}
-    for(unsigned n=2;n<=fftSize;n<<=1){auto w=std::polar(1.f,-2.f*std::numbers::pi_v<float>/n);for(unsigned i=0;i<fftSize;i+=n){std::complex<float> u(1,0);for(unsigned j=0;j<n/2;++j){auto p=x[i+j],q=u*x[i+j+n/2];x[i+j]=p+q;x[i+j+n/2]=p-q;u*=w;}}}
+    static const auto roots=[](){std::array<std::complex<float>,fftSize/2> out{};for(int k=0;k<fftSize/2;++k)out[k]=std::polar(1.f,-2.f*std::numbers::pi_v<float>*k/fftSize);return out;}();
+    for(unsigned n=2;n<=fftSize;n<<=1){for(unsigned i=0;i<fftSize;i+=n){for(unsigned j=0;j<n/2;++j){auto p=x[i+j],q=roots[j*(fftSize/n)]*x[i+j+n/2];x[i+j]=p+q;x[i+j+n/2]=p-q;}}}
     for(int k=1;k<fftSize/2;++k)p[k]=std::norm(x[k])/(float(len)*len);
     return p;
 }
@@ -105,6 +106,17 @@ Quality compareAudio(const std::vector<float>& original,const std::vector<float>
  }
  double total=0;for(double x:q.target)total+=x;
  q.timbre=simWeight>0?simSum/simWeight:(actual<1e-12?1:0);
+ double envErr=0,envEnergy=0;constexpr size_t envStep=rate/50;
+ for(size_t p=0;p<original.size();p+=envStep){double a=0,b=0;size_t end=std::min(original.size(),p+envStep);for(size_t k=p;k<end;++k){a+=double(original[k])*original[k];b+=double(reconstructed[k])*reconstructed[k];}double d=std::sqrt(a)-std::sqrt(b);envErr+=d*d;envEnergy+=a;}
+ q.envelope=std::clamp(1-std::sqrt(envErr/std::max(envEnergy,1e-12)),0.,1.);
+ double multi=0,weightTotal=0;
+ for(size_t win:{size_t(rate/40),size_t(rate/20),size_t(rate/10)}){
+  for(size_t p=0;p<original.size();p+=win){size_t len=std::min(win,original.size()-p);auto a=fft(original,p,len),b=fft(reconstructed,p,len);double ab=0,aa=0,bb=0;
+   for(int k=1;k<fftSize/2;++k){double w=1+std::min(5.,double(k)*rate/fftSize/500.);aa+=a[k]*w;bb+=b[k]*w;ab+=std::sqrt(double(a[k])*b[k])*w;}
+   if(aa>1e-12){double w=std::sqrt(aa)*len;multi+=w*std::clamp(ab/std::sqrt(std::max(aa*bb,1e-24)),0.,1.);weightTotal+=w;}
+  }
+ }
+ q.multiscale=weightTotal>0?multi/weightTotal:(actual<1e-12?1:0);
  q.score=q.waveform;
  for(int j=0;j<4;++j){q.bandScore[j]=std::clamp(1-std::sqrt(err[j]/std::max({q.target[j],total*.001,1e-12})),0.,1.);q.score=std::min(q.score,q.bandScore[j]);}
  return q;
@@ -138,6 +150,12 @@ static Samples filterBand(Samples x,int band){
  if(band==3)applyBiquad(x,butterworth(2000,true));
  return x;
 }
+static constexpr std::array<double,9> fineEdges{0,80,150,300,500,1000,2000,4000,12000};
+static Samples fineBand(Samples x,int b){
+ if(b<7)applyBiquad(x,butterworth(fineEdges[b+1],false));
+ if(b>0)applyBiquad(x,butterworth(fineEdges[b],true));
+ return x;
+}
 static Samples eventPCM(Event e,const SourceMap& sources){
  if(e.speed<=0||e.endMs<=e.startMs)return {};
  size_t n=size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed)));
@@ -154,7 +172,7 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
  std::vector<int> originalTime;std::vector<float> originalGain;
  originalTime.reserve(events.size());originalGain.reserve(events.size());
  for(auto& e:events){originalTime.push_back(e.timeMs);originalGain.push_back(e.gain);}
- for(int pass=0;pass<3;++pass)for(size_t j=0;j<events.size();++j){
+ for(int pass=0;pass<4;++pass)for(size_t j=0;j<events.size();++j){
   size_t i=(pass%2)?events.size()-1-j:j;auto& e=events[i];auto pcm=eventPCM(e,sources);size_t n=pcm.size(),p=samplePos(e);
   if(!n||p+n>=target.size())continue;
   double norm=0;for(size_t k=0;k<n;++k){double dx=pcm[k]-(k?pcm[k-1]:0.f);norm+=double(pcm[k])*pcm[k]+.55*dx*dx;residual[p+k]+=e.gain*pcm[k];}
@@ -163,7 +181,7 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
   for(int sh=-3;sh<=3;++sh){int t=originalTime[i]+sh;if(t<0)continue;size_t q=size_t(t)*rate/1000;if(q+n>=target.size())continue;
    double d=0;for(size_t k=0;k<n;++k){double dx=pcm[k]-(k?pcm[k-1]:0.f);double dr=residual[q+k]-(q+k?residual[q+k-1]:0.f);d+=double(pcm[k])*residual[q+k]+.55*dx*dr;}
    double g=std::clamp((d+norm*originalGain[i])/(2*norm),0.,1.);double delta=g-originalGain[i];
-   double score=2*g*d-g*g*norm-norm*delta*delta;
+   double score=2*g*d-g*g*norm-norm*delta*delta-.012*norm*g*g*sh*sh;
    if(score>best){best=score;gBest=float(g);tBest=t;}
   }
   e.gain=gBest;e.timeMs=tBest;p=samplePos(e);for(size_t k=0;k<n;++k)residual[p+k]-=e.gain*pcm[k];
@@ -191,14 +209,22 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
    auto pcm=eventPCM(e,sources);for(size_t q=0;q<pcm.size()&&p+q<hi;++q)if(p+q>=warm)groups[group[i]][p+q-warm]+=e.gain*pcm[q];
   }
   Samples tar(target.begin()+warm,target.begin()+hi);
-  std::array<std::array<Quad,4>,4> R{};Quad D{};double total=0;
-  for(int b=0;b<4;++b){auto ft=filterBand(tar,b);std::array<Samples,4> fg;for(int g=0;g<4;++g)fg[g]=filterBand(groups[g],b);
+  std::array<std::array<Quad,4>,8> R{};std::array<double,8> D{};double total=0;
+  for(int b=0;b<8;++b){auto ft=fineBand(tar,b);std::array<Samples,4> fg;for(int g=0;g<4;++g)fg[g]=fineBand(groups[g],b);
    for(size_t k=off;k<n;++k){D[b]+=double(ft[k])*ft[k];for(int g=0;g<4;++g)for(int h=0;h<=g;++h)R[b][g][h]+=double(fg[g][k])*fg[h][k];}
    for(int g=0;g<4;++g)for(int h=0;h<g;++h)R[b][h][g]=R[b][g][h];total+=D[b];
   }
   // Modest relative bass compensation for the playback mismatch; not an engine calibration.
-  D[0]*=bassPower;total=0;for(double x:D)total+=x;
-  auto cost=[&](const Quad& q){double loss=0;for(int b=0;b<4;++b){double power=0;for(int g=0;g<4;++g)for(int h=0;h<4;++h)power+=q[g]*R[b][g][h]*q[h];double delta=std::sqrt(std::max(0.,power))-std::sqrt(D[b]);loss+=delta*delta/std::max({D[b],total*.015,1e-8});double r=q[b]-1;loss+=.01*r*r;}return loss;};
+  D[0]*=bassPower;D[1]*=bassPower;total=0;for(double x:D)total+=x;
+  auto cost=[&](const Quad& q){
+   double loss=0;Quad expected{},generated{};
+   for(int b=0;b<8;++b){double power=0;for(int g=0;g<4;++g)for(int h=0;h<4;++h)power+=q[g]*R[b][g][h]*q[h];power=std::max(0.,power);double delta=std::sqrt(power)-std::sqrt(D[b]);
+    loss+=.40*delta*delta/std::max({D[b],total*.012,1e-8});
+    int coarse=b<6?b/2:3;expected[coarse]+=D[b];generated[coarse]+=power;
+   }
+   for(int g=0;g<4;++g){double d=std::sqrt(generated[g])-std::sqrt(expected[g]);loss+=d*d/std::max({expected[g],total*.015,1e-8});double r=q[g]-1;loss+=.025*r*r;if(j){double s=q[g]-scales[j-1][g];loss+=.02*s*s;}}
+   return loss;
+  };
   Quad q{1,1,1,1};double best=cost(q);
   for(double delta:{.4,.2,.1,.05,.025})for(int sweep=0;sweep<4;++sweep)for(int g=0;g<4;++g){
    Quad up=q,down=q;up[g]=std::clamp(q[g]+delta,.4,2.4);down[g]=std::clamp(q[g]-delta,.4,2.4);
@@ -206,6 +232,9 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
   }
   scales[j]=q;
  }
+ // Gentle temporal smoothing, suppress abrupt changes in local gain.
+ auto unsmoothed=scales;
+ for(size_t j=0;j<blocks;++j)for(int g=0;g<4;++g)scales[j][g]=.70*unsmoothed[j][g]+.15*unsmoothed[j?j-1:j][g]+.15*unsmoothed[std::min(j+1,blocks-1)][g];
  // Interpolate gain corrections at each event's midpoint; keep native volume <= 1.
  std::fill(mixed.begin(),mixed.end(),0.f);
  for(size_t i=0;i<events.size();++i){auto& e=events[i];double at=(samplePos(e)+.5*double(e.endMs-e.startMs)*rate/(1000*e.speed))/step-.5;
@@ -218,28 +247,52 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
 }
 
 
+
+static int jitterOffset(size_t index,int variant){
+ if(!variant)return 0;
+ // Deterministic independent offsets, two ranges of launch jitter.
+ unsigned x=unsigned(index+1)*2654435761u+unsigned(variant)*2246822519u;
+ x^=x>>16;x*=2246822519u;x^=x>>13;
+ int radius=variant==1?1:3;
+ return int(x%unsigned(2*radius+1))-radius;
+}
+static void renderVariant(const Result& result,const SourceMap& sources,Samples& mix,int variant){
+ std::fill(mix.begin(),mix.end(),0.f);
+ for(size_t i=0;i<result.events.size();++i){auto e=result.events[i];e.timeMs=std::max(0,e.timeMs+jitterOffset(i,variant));renderEvent(mix,*sources.at(e.id),e);}
+}
 static void protectPeaks(Result& result,const Samples& target,const SourceMap& sources,Samples& mix,float headroom){
  if(target.empty()||result.events.empty())return;
  float targetPeak=0;for(float x:target)targetPeak=std::max(targetPeak,std::abs(x));
- const float ceiling=std::clamp(std::min(headroom,targetPeak*1.12f),.02f,.96f);
+ const float ceiling=std::clamp(std::min(headroom,targetPeak*1.12f),.00001f,.96f);
+ const float stressCeiling=std::min(.96f,ceiling*1.12f);
  constexpr size_t step=rate/100;
  std::vector<float> gains((mix.size()+step-1)/step,1.f);
- for(int pass=0;pass<2;++pass){
+ Samples stress(mix.size());
+ for(int pass=0;pass<3;++pass){
   std::fill(gains.begin(),gains.end(),1.f);
-  for(size_t p=0;p<mix.size();++p){float v=std::abs(mix[p]);if(v>ceiling)gains[p/step]=std::min(gains[p/step],ceiling/v);}
+  for(int variant=0;variant<=3;++variant){
+   if(variant)renderVariant(result,sources,stress,variant);
+   auto& pcm=variant?stress:mix;float limit=variant?stressCeiling:ceiling;
+   for(size_t p=0;p<pcm.size();++p){float v=std::abs(pcm[p]);if(v>limit)gains[p/step]=std::min(gains[p/step],limit/v);}
+  }
   bool limited=false;
   for(auto& ev:result.events){
-   size_t start=samplePos(ev),end=std::min(mix.size(),start+size_t(std::lround(double(ev.endMs-ev.startMs)*rate/(1000*ev.speed))));
+   size_t start=samplePos(ev),end=std::min(mix.size(),start+size_t(std::lround(double(ev.endMs-ev.startMs)*rate/(1000*ev.speed)))+size_t(rate*3/1000));
    if(start>=end)continue;
-   float g=1.f;for(size_t j=start/step;j<=(end-1)/step;++j)g=std::min(g,gains[j]);
+   size_t first=start>size_t(rate*3/1000)?(start-rate*3/1000)/step:0;
+   float g=1.f;for(size_t j=first;j<=(end-1)/step;++j)g=std::min(g,gains[j]);
    if(g<.999f){ev.gain*=g;limited=true;}
   }
   if(!limited)break;
-  std::fill(mix.begin(),mix.end(),0.f);
-  for(auto& e:result.events)renderEvent(mix,*sources.at(e.id),e);
+  renderVariant(result,sources,mix,0);
  }
- float peak=0;for(float x:mix)peak=std::max(peak,std::abs(x));
- if(peak>ceiling){float gain=ceiling/peak;for(auto& e:result.events)e.gain*=gain;for(auto& x:mix)x*=gain;}
+ float peak=0,stressPeak=0;
+ for(float x:mix)peak=std::max(peak,std::abs(x));
+ for(int v=1;v<=3;++v){renderVariant(result,sources,stress,v);for(float x:stress)stressPeak=std::max(stressPeak,std::abs(x));}
+ float gain=std::min({1.f,ceiling/std::max(ceiling,peak),stressCeiling/std::max(stressCeiling,stressPeak)});
+ for(auto& e:result.events)e.gain*=gain;
+ for(auto& x:mix)x*=gain;
+ result.stressPeak=stressPeak*gain;
 }
 
 Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity,const Tuning& tuning){
@@ -254,7 +307,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
  for(;p<a.size();){
   const size_t hop=std::max<size_t>(rate/100,int(baseHop)+jitter[frameIndex++%jitter.size()]*rate/1000);
   struct Advance { size_t& p;size_t hop;~Advance(){p+=hop;} } advance{p,hop};
-  size_t len=std::min(n,a.size()-p);auto target=spectrum(a,p,len);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto sr=spectrum(remain,0,n);emphasize(remain);auto wr=wave(remain,0,n);
+  size_t len=std::min(n,a.size()-p);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto sr=spectrum(remain,0,n);auto originalSpec=spectrum(a,p,len);emphasize(remain);auto wr=wave(remain,0,n);
   float initial=dot(sr,sr),winit=wdot(wr,wr);
   total+=winit;if(initial<1e-12f||winit<1e-7f){previous.clear();continue;}
   // Shortlist plausible timbres once, then optimize actual wave correlation and spectrum jointly.
@@ -276,9 +329,10 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    const auto& priority=tuning.priority;
    float weight=priority[band]/std::sqrt(std::max({energy,totalMag*.018f,1e-12f}));
    for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;// Give resolved harmonic peaks a modest bonus without suppressing broadband transients.
-    float local=(sr[s*bands+std::max(0,k-2)]+sr[s*bands+std::max(0,k-1)]+sr[z]+sr[s*bands+std::min(bands-1,k+1)]+sr[s*bands+std::min(bands-1,k+2)])*.2f;
-    float prominence=std::clamp(sr[z]/std::max(local,1e-12f),1.f,3.f);
-    weights[z]=weight*(1+.12f*(prominence-1));targetMag[z]=residualMagnitude[z]*weights[z];}
+    float local=(originalSpec[s*bands+std::max(0,k-2)]+originalSpec[s*bands+std::max(0,k-1)]+originalSpec[z]+originalSpec[s*bands+std::min(bands-1,k+1)]+originalSpec[s*bands+std::min(bands-1,k+2)])*.2f;
+    float prominence=std::clamp(originalSpec[z]/std::max(local,1e-12f),1.f,3.f);
+    float presence=std::clamp(std::sqrt(originalSpec[z]/std::max(sr[z],1e-12f)),.55f,1.f);
+    weights[z]=weight*(1+.16f*(prominence-1))*presence;targetMag[z]=residualMagnitude[z]*weights[z];}
    if(energy<totalMag*.002f)continue;
    std::vector<Pair> region;region.reserve(bank.size());
    for(size_t i=0;i<bank.size();++i){auto& x=bank[i];float d=0,norm=0;
@@ -307,6 +361,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    if(bestPcm.empty())continue;
    // Recompute the actual shifted and faded PCM spectrum, before pre-emphasis.
    Spectrum exactMagnitude=b.magnitude;if(bestStart!=b.startMs){auto exact=spectrum(grain(*b.source,bestStart,frameMs,b.speed,overlapMs),0,n);for(size_t z=0;z<exact.size();++z)exactMagnitude[z]=std::sqrt(std::max(0.f,exact[z]));}
+   if(std::any_of(candidates.begin(),candidates.end(),[&](const Candidate& c){auto& old=bank[c.index];return old.id==b.id&&old.pitch==b.pitch&&c.start==bestStart;}))continue;
    float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=exactMagnitude[z]*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
@@ -357,12 +412,13 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  Tuning tuning;auto shares=targetShares(audio);
  for(int i=0;i<4;++i)tuning.priority[i]=std::clamp(std::sqrt(shares[i]/.25),.65,1.65);
  tuning.waveformWeight=.48;
- tuning.bassPower=1.18; // +0.72 dB relative bass-energy target, provisional playback compensation
+ tuning.bassPower=1.+.18*std::clamp(shares[0]/.45,0.,1.); // adapt the experimentally derived correction to the track
  // Reconstruct exactly once, retaining the per-track calibration and internal polishing.
  result=match(audio,bank,frameMs,8,0,overlapMs,.96f,.25f,tuning);
  std::vector<float> rendered(audio.size(),0.f);
  for(auto& e:result.events)renderEvent(rendered,*sources.at(e.id),e);
  result.quality=compareAudio(audio,rendered);
+ result.quality.stressPeak=result.stressPeak;result.quality.bassCompensationDb=10*std::log10(tuning.bassPower);
  result.fit=result.quality.score;
  result.attempts=1;
  result.accepted=!result.events.empty()&&!result.capped;
