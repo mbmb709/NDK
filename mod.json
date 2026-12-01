@@ -1,12 +1,12 @@
 {
-  "geode": "5.11.2",
+  "geode": "6.1.0",
   "gd": {
-    "win": "2.2081",
-    "android": "2.2081"
+    "win": "2.2091",
+    "android": "2.2091"
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.0",
+  "version": "v0.1.1",
   "developer": "SFX Lab",
   "description": "Approximate imported audio with editable native Geometry Dash SFX triggers.",
   "settings": {

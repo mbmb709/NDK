@@ -69,7 +69,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
             if(serial!=editorSerial||!EditorUI::get()){busy=false;return;}
             log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()){busy=false;notice("No local SFX found. Download some SFX in GD first. Cache: "+utf8(library));return;}
             Notification::create("Analysing audio and local SFX...",NotificationIcon::Info)->show();
-            std::thread([serial,files=std::move(files),selected=*selected,frame,layers,budget,offset]() mutable {
+            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");

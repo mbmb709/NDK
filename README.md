@@ -1,1 +1,1 @@
-SFX Rebuilder for Geode 5.11.2 / Geometry Dash 2.2081. Experimental; import a supported audio file from the classic level editor and approximate it using downloaded SFX. MP4 may need conversion to WAV. Check timing and sound in playtest. Build via Actions.
+SFX Rebuilder for Geode 6.1.0 / Geometry Dash 2.2091. Experimental; import a supported audio file from the classic level editor and approximate it using downloaded SFX. MP4 may need conversion to WAV. Check timing and sound in playtest. Build via Actions.
