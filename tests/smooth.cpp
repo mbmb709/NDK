@@ -18,5 +18,10 @@ int main(){
  auto combined=sfx::match(target,two,96,8,0,48,.92f,.12f);
  assert(!combined.events.empty());
  bool stagger=false;for(size_t i=1;i<combined.events.size();++i){int delta=combined.events[i].timeMs-combined.events[i-1].timeMs;if(delta>0&&delta!=24)stagger=true;}assert(stagger);bool high=false;for(auto& e:combined.events)if(e.id==2&&e.gain>.012f)high=true;assert(high);
+ auto identical=sfx::compareAudio(target,target);assert(identical.score>=sfx::requiredQuality);
+ std::vector<float> silence(target.size(),0.f);assert(sfx::compareAudio(target,silence).score<sfx::requiredQuality);
+ assert(sfx::compareAudio(target,bass).score<sfx::requiredQuality);
+ auto reversed=target;for(auto& x:reversed)x=-x;assert(sfx::compareAudio(target,reversed).score<sfx::requiredQuality);
+ std::vector<float> exact(.1*sfx::rate,.2f);auto wrong=exact;for(auto& x:wrong)x*=.5f;assert(sfx::compareAudio(exact,wrong).score<sfx::requiredQuality);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

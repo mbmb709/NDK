@@ -63,12 +63,13 @@ void saveDiagnostics(fs::path const& dir,std::map<int,fs::path> const& files,std
  for(auto const& e:result.events)csv<<e.id<<','<<e.timeMs<<','<<e.startMs<<','<<e.endMs<<','<<e.pitch<<','<<e.speed<<','<<e.gain<<','<<e.fadeIn<<','<<e.fadeOut<<','<<e.sourceDuration<<'\n';csv.close();
  std::ofstream manifest(dir/"library.csv",std::ios::trunc);manifest<<"id,bytes,indexed\n";
  for(auto const& [id,p]:files){ec.clear();auto sz=fs::file_size(p,ec);manifest<<id<<','<<(ec?0:sz)<<','<<(sources.contains(id)?1:0)<<'\n';}manifest.close();
- // Archive only the diagnostics, not the audio the user selected. Sound library can be exported separately.
+ std::ofstream quality(dir/"quality.csv",std::ios::trunc);quality<<"band,target_energy,reconstructed_energy,score\n";const char* names[]={"bass","low_mid","mid","high"};for(int i=0;i<4;++i)quality<<names[i]<<','<<result.quality.target[i]<<','<<result.quality.actual[i]<<','<<result.quality.bandScore[i]<<'\n';quality<<"waveform,,,"<<result.quality.waveform<<"\noverall,,,"<<result.quality.score<<"\nattempts,,,"<<result.attempts<<"\naccepted,,,"<<result.accepted<<'\n';quality.close();
+ // Archive only the diagnostics, not the audio the user selected.
  auto nativeDir=Mod::get()->getSaveDir() / "diagnostics";
  fs::remove(dir/"SFX-diagnostics.zip",ec);
  auto zip=utils::file::Zip::create(nativeDir/"SFX-diagnostics.zip");if(zip.isErr())throw std::runtime_error("Cannot create diagnostics ZIP");
  auto archive=std::move(zip).unwrap();
- for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv"}){auto added=archive.addFrom(nativeDir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
+ for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv","quality.csv"}){auto added=archive.addFrom(nativeDir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
  // Include only used native effects in this local, user-exported diagnostic archive.
  // Never include the imported source file, and never upload anything automatically.
  std::set<int> used;for(auto const& e:result.events)used.insert(e.id);
@@ -119,12 +120,17 @@ class $modify(SFXRebuilderUI, EditorUI) {
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
                     std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds);}}
                     if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
-                    auto result=sfx::match(target,bank,frame,layers,budget,overlap,headroom,continuity);if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
+                    auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
+                        log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
+                        geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Auto Quality {}/6: {:.2f}% / 99%",attempt,q.score*100),NotificationIcon::Info)->show();});
+                    });if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
                     try{saveDiagnostics(diagnostics,files,bank,result,target.size());}catch(std::exception const& e){log::warn("SFX diagnostic export failed: {}",e.what());}
                     geode::queueInMainThread([serial,result=std::move(result),decoded,offset,diagnostics]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;
                         auto layer=ui->m_editorLayer;if(!layer||layer->m_isPlatformer)return;
-                        if(result.events.empty()){notice("No audible matching segments found.");return;}
+                        if(!result.accepted||result.quality.score<sfx::requiredQuality||result.events.empty()){
+                            notice(fmt::format("Quality gate: {:.2f}% / 99% after {} attempts. Waveform {:.2f}%; bass {:.2f}%, low-mid {:.2f}%, mid {:.2f}%, high {:.2f}%. No triggers inserted. Export SFX Debug to inspect the best result or download additional native SFX and retry.",100*result.quality.score,result.attempts,100*result.quality.waveform,100*result.quality.bandScore[0],100*result.quality.bandScore[1],100*result.quality.bandScore[2],100*result.quality.bandScore[3]));return;
+                        }
                         // Populate real SFX fields, not guessed numeric serialization keys.
                         std::string objects;objects.reserve(60000);size_t count=0;std::vector<sfx::Event> pending;
                         auto flush=[&]{
@@ -144,7 +150,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
                         };
                         for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{};",p.x,150.f+30.f*e.lane,e.id);pending.push_back(e);if(pending.size()>=500)flush();}
                         flush();layer->dirtifyTriggers();
-                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. Full audio reconstruction completed. Diagnostic ZIP (if export succeeded): {}",count,decoded,utf8(diagnostics/"SFX-diagnostics.zip")));
+                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. Verified simulated quality: {:.2f}%. Diagnostic ZIP (if export succeeded): {}",count,decoded,result.quality.score*100,utf8(diagnostics/"SFX-diagnostics.zip")));
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();

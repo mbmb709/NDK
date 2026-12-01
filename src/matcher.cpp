@@ -82,6 +82,34 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
  }
 }
 
+
+static BandValues bandPower(const Raw& raw){
+ BandValues p{};
+ for(int k=1;k<fftSize/2;++k){double hz=double(k)*rate/fftSize;int b=hz<150?0:hz<500?1:hz<2000?2:3;p[b]+=raw[k];}
+ return p;
+}
+Quality compareAudio(const std::vector<float>& original,const std::vector<float>& reconstructed){
+ Quality q;if(original.size()!=reconstructed.size()||original.empty())return q;
+ double signal=0,error=0;for(size_t k=0;k<original.size();++k){double x=original[k],y=reconstructed[k];if(!std::isfinite(x)||!std::isfinite(y))return Quality{};signal+=x*x;error+=(x-y)*(x-y);}
+ q.waveform=std::clamp(1-std::sqrt(error/std::max(signal,1e-12)),0.,1.);
+ BandValues err{};constexpr size_t window=rate/10;
+ for(size_t p=0;p<original.size();p+=window){
+  size_t len=std::min(window,original.size()-p);auto a=bandPower(fft(original,p,len)),b=bandPower(fft(reconstructed,p,len));
+  for(int j=0;j<4;++j){q.target[j]+=a[j];q.actual[j]+=b[j];double d=std::sqrt(a[j])-std::sqrt(b[j]);err[j]+=d*d;}
+ }
+ double total=0;for(double x:q.target)total+=x;
+ q.score=q.waveform;
+ for(int j=0;j<4;++j){q.bandScore[j]=std::clamp(1-std::sqrt(err[j]/std::max({q.target[j],total*.001,1e-12})),0.,1.);q.score=std::min(q.score,q.bandScore[j]);}
+ return q;
+}
+static BandValues targetShares(const std::vector<float>& target){
+ BandValues p{};constexpr size_t window=rate/10;
+ for(size_t i=0;i<target.size();i+=window){auto x=bandPower(fft(target,i,std::min(window,target.size()-i)));for(int b=0;b<4;++b)p[b]+=x[b];}
+ double total=0;for(double x:p)total+=x;
+ for(auto& x:p)x=std::max(.01,x/std::max(total,1e-12));
+ return p;
+}
+
 using SourceMap=std::map<int,std::shared_ptr<const std::vector<float>>>;
 using Quad=std::array<double,4>;
 using Samples=std::vector<float>;
@@ -130,7 +158,7 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
  }
  // Assign each grain to its most characteristic spectral region, using real PCM.
  std::vector<int> group(events.size(),0);
- const Quad shares{.60,.20,.13,.07};
+ const auto shares=targetShares(target);
  for(size_t i=0;i<events.size();++i){auto pcm=eventPCM(events[i],sources);double best=-1;
   for(int b=0;b<4;++b){auto f=filterBand(pcm,b);double e=0;for(float x:f)e+=double(x)*x;e/=shares[b];if(e>best){best=e;group[i]=b;}}
  }
@@ -175,7 +203,7 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
  result.fit=energy>0?std::clamp(1-error/energy,0.,1.):1.;
 }
 
-Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity){
+Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity,const Tuning& tuning){
  Result out;size_t n=size_t(rate)*frameMs/1000;if(!n||bank.empty())return out;
  overlapMs=std::clamp(overlapMs,0,frameMs/2);// Stagger smaller groups: no single 48 ms clock for all voices.
  const size_t baseHop=std::max<size_t>(1,(n-size_t(rate)*overlapMs/1000)/2);
@@ -204,7 +232,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   float totalMag=0;for(size_t z=0;z<sr.size();++z)totalMag+=std::max(0.f,sr[z]);
   for(int band=0;band<4;++band){
    float energy=0;for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k)energy+=sr[s*bands+k];
-   const float priority[4]={.80f,1.f,1.15f,1.40f};
+   const auto& priority=tuning.priority;
    float weight=priority[band]/std::sqrt(std::max({energy,totalMag*.018f,1e-12f}));
    for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;weights[z]=weight;targetMag[z]=std::sqrt(std::max(0.f,sr[z]))*weight;}
    if(energy<totalMag*.002f)continue;
@@ -225,7 +253,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,b.spec[z]))*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
-  const float waveWeight=.40f/std::max(frameEnergy,1e-8f),specWeight=.60f/specEnergy;
+  const float waveWeight=float(tuning.waveformWeight)/std::max(frameEnergy,1e-8f),specWeight=float(1-tuning.waveformWeight)/specEnergy;
   std::vector<size_t> used;
   for(int j=0;j<layers;++j){
    size_t best=candidates.size();float bestGain=0,bestScore=0;
@@ -265,9 +293,39 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
  polish(out,a,sources,mixed);
  normalizeMix(out,mixed);return out;
 }
+
+Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress){
+ Result best;if(audio.empty()||bank.empty())return best;
+ SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
+ Tuning tuning;auto shares=targetShares(audio);
+ // Starting priorities follow this file's actual spectral balance, not a fixed song profile.
+ for(int i=0;i<4;++i)tuning.priority[i]=std::clamp(std::sqrt(shares[i]/.25),.65,1.65);
+ constexpr int maxAttempts=6;int done=0;
+ for(int attempt=0;attempt<maxAttempts;++attempt){
+  // Increase the search budget and vary the waveform/spectral tradeoff.
+  const int layers=8+2*attempt;
+  tuning.waveformWeight=std::min(.90,.40+.10*attempt);
+  auto trial=match(audio,bank,frameMs,layers,0,overlapMs,.999f,.12f,tuning);
+  std::vector<float> rendered(audio.size(),0.f);
+  for(auto& e:trial.events)renderEvent(rendered,*sources.at(e.id),e);
+  trial.quality=compareAudio(audio,rendered);
+  trial.fit=trial.quality.score;
+  done=attempt+1;
+  trial.accepted=!trial.events.empty()&&!trial.capped&&trial.quality.score>=requiredQuality;
+  if(progress)progress(done,trial.quality);
+  if(best.events.empty()||trial.accepted||trial.quality.score>best.quality.score)best=std::move(trial);
+  if(best.accepted)break;
+  // Closed-loop band calibration from the latest retained reconstruction.
+  double total=0;for(auto x:best.quality.target)total+=x;
+  for(int i=0;i<4;++i){double floor=std::max(total*.002,1e-12);double ratio=std::sqrt((best.quality.target[i]+floor)/(best.quality.actual[i]+floor));tuning.priority[i]=std::clamp(tuning.priority[i]*std::clamp(ratio,.65,1.55),.25,4.);}
+ }
+ best.attempts=done;
+ return best;
+}
+
 void normalizeMix(Result& result,const std::vector<float>& mix){
  float peak=0;for(float x:mix)peak=std::max(peak,std::abs(x));
- float gain=.92f/std::max(.92f,peak);
+ float gain=.999f/std::max(.999f,peak);
  for(auto& e:result.events)e.gain*=gain;
 }
 void renderEvent(std::vector<float>& mix,const std::vector<float>& source,const Event& e){
