@@ -90,14 +90,20 @@ static BandValues bandPower(const Raw& raw){
 }
 Quality compareAudio(const std::vector<float>& original,const std::vector<float>& reconstructed){
  Quality q;if(original.size()!=reconstructed.size()||original.empty())return q;
- double signal=0,error=0;for(size_t k=0;k<original.size();++k){double x=original[k],y=reconstructed[k];if(!std::isfinite(x)||!std::isfinite(y))return Quality{};signal+=x*x;error+=(x-y)*(x-y);}
+ double signal=0,error=0,actual=0;for(size_t k=0;k<original.size();++k){double x=original[k],y=reconstructed[k];if(!std::isfinite(x)||!std::isfinite(y))return Quality{};signal+=x*x;actual+=y*y;error+=(x-y)*(x-y);q.targetPeak=std::max(q.targetPeak,std::abs(x));q.actualPeak=std::max(q.actualPeak,std::abs(y));}
+ q.targetRms=std::sqrt(signal/original.size());q.actualRms=std::sqrt(actual/original.size());
  q.waveform=std::clamp(1-std::sqrt(error/std::max(signal,1e-12)),0.,1.);
- BandValues err{};constexpr size_t window=rate/10;
+ BandValues err{};double simSum=0,simWeight=0;constexpr size_t window=rate/10;
  for(size_t p=0;p<original.size();p+=window){
-  size_t len=std::min(window,original.size()-p);auto a=bandPower(fft(original,p,len)),b=bandPower(fft(reconstructed,p,len));
+  size_t len=std::min(window,original.size()-p);auto rawA=fft(original,p,len),rawB=fft(reconstructed,p,len);
+  auto a=bandPower(rawA),b=bandPower(rawB);
+  // Fine-resolution magnitude similarity, not a claim about human perception.
+  double aa=0,bb=0,ab=0;for(int k=1;k<fftSize/2;++k){double weight=1+std::min(5.,double(k)*rate/fftSize/500.);aa+=rawA[k]*weight;bb+=rawB[k]*weight;ab+=std::sqrt(double(rawA[k])*rawB[k])*weight;}
+  if(aa>1e-12){simSum+=std::sqrt(aa)*std::clamp(ab/std::sqrt(std::max(aa*bb,1e-24)),0.,1.);simWeight+=std::sqrt(aa);}
   for(int j=0;j<4;++j){q.target[j]+=a[j];q.actual[j]+=b[j];double d=std::sqrt(a[j])-std::sqrt(b[j]);err[j]+=d*d;}
  }
  double total=0;for(double x:q.target)total+=x;
+ q.timbre=simWeight>0?simSum/simWeight:(actual<1e-12?1:0);
  q.score=q.waveform;
  for(int j=0;j<4;++j){q.bandScore[j]=std::clamp(1-std::sqrt(err[j]/std::max({q.target[j],total*.001,1e-12})),0.,1.);q.score=std::min(q.score,q.bandScore[j]);}
  return q;
@@ -119,11 +125,16 @@ static void applyBiquad(Samples& x,Biquad c){
  double z1=0,z2=0;
  for(auto& s:x){double in=s,y=c.b0*in+z1;z1=c.b1*in-c.a1*y+z2;z2=c.b2*in-c.a2*y;s=float(y);}
 }
+static Biquad butterworth(double hz,bool high){
+ double w=2*std::numbers::pi_v<double>*hz/rate,c=std::cos(w),alpha=std::sin(w)/std::sqrt(2.);
+ double a0=1+alpha,b0=(high?1+c:1-c)/2;
+ return {b0/a0,(high?-2:2)*b0/a0,b0/a0,-2*c/a0,(1-alpha)/a0};
+}
 static Samples filterBand(Samples x,int band){
- if(band==0)applyBiquad(x,{.0003750696163,.0007501392326,.0003750696163,-1.944477657767,.945977936232});
- if(band==1){applyBiquad(x,{.00197006990225,.00394013980451,.00197006990225,-1.898044995116,.910762805656});applyBiquad(x,{1,-2,1,-1.962584740621,.964533152747});}
- if(band==2){applyBiquad(x,{.0299545822081,.0599091644162,.0299545822081,-1.483593222057,.658273623533});applyBiquad(x,{1,-2,1,-1.851415359120,.872071877958});}
- if(band==3)applyBiquad(x,{.689306168768,-1.378612337536,.689306168768,-1.279632424998,.477592250073});
+ if(band==0)applyBiquad(x,butterworth(150,false));
+ if(band==1){applyBiquad(x,butterworth(500,false));applyBiquad(x,butterworth(150,true));}
+ if(band==2){applyBiquad(x,butterworth(2000,false));applyBiquad(x,butterworth(500,true));}
+ if(band==3)applyBiquad(x,butterworth(2000,true));
  return x;
 }
 static Samples eventPCM(Event e,const SourceMap& sources){
@@ -145,11 +156,11 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
  for(int pass=0;pass<3;++pass)for(size_t j=0;j<events.size();++j){
   size_t i=(pass%2)?events.size()-1-j:j;auto& e=events[i];auto pcm=eventPCM(e,sources);size_t n=pcm.size(),p=samplePos(e);
   if(!n||p+n>=target.size())continue;
-  double norm=0;for(size_t k=0;k<n;++k){norm+=double(pcm[k])*pcm[k];residual[p+k]+=e.gain*pcm[k];}
+  double norm=0;for(size_t k=0;k<n;++k){double dx=pcm[k]-(k?pcm[k-1]:0.f);norm+=double(pcm[k])*pcm[k]+.55*dx*dx;residual[p+k]+=e.gain*pcm[k];}
   if(norm<1e-10){for(size_t k=0;k<n;++k)residual[p+k]-=e.gain*pcm[k];continue;}
   double best=-1e30;float gBest=e.gain;int tBest=e.timeMs;
   for(int sh=-3;sh<=3;++sh){int t=originalTime[i]+sh;if(t<0)continue;size_t q=size_t(t)*rate/1000;if(q+n>=target.size())continue;
-   double d=0;for(size_t k=0;k<n;++k)d+=double(pcm[k])*residual[q+k];
+   double d=0;for(size_t k=0;k<n;++k){double dx=pcm[k]-(k?pcm[k-1]:0.f);double dr=residual[q+k]-(q+k?residual[q+k-1]:0.f);d+=double(pcm[k])*residual[q+k]+.55*dx*dr;}
    double g=std::clamp((d+norm*originalGain[i])/(2*norm),0.,1.);double delta=g-originalGain[i];
    double score=2*g*d-g*g*norm-norm*delta*delta;
    if(score>best){best=score;gBest=float(g);tBest=t;}
@@ -203,6 +214,31 @@ static void polish(Result& result,const Samples& target,const SourceMap& sources
  result.fit=energy>0?std::clamp(1-error/energy,0.,1.):1.;
 }
 
+
+static void protectPeaks(Result& result,const Samples& target,const SourceMap& sources,Samples& mix,float headroom){
+ if(target.empty()||result.events.empty())return;
+ float targetPeak=0;for(float x:target)targetPeak=std::max(targetPeak,std::abs(x));
+ const float ceiling=std::clamp(std::min(headroom,targetPeak*1.12f),.02f,.96f);
+ constexpr size_t step=rate/100;
+ std::vector<float> gains((mix.size()+step-1)/step,1.f);
+ for(int pass=0;pass<2;++pass){
+  std::fill(gains.begin(),gains.end(),1.f);
+  for(size_t p=0;p<mix.size();++p){float v=std::abs(mix[p]);if(v>ceiling)gains[p/step]=std::min(gains[p/step],ceiling/v);}
+  bool limited=false;
+  for(auto& ev:result.events){
+   size_t start=samplePos(ev),end=std::min(mix.size(),start+size_t(std::lround(double(ev.endMs-ev.startMs)*rate/(1000*ev.speed))));
+   if(start>=end)continue;
+   float g=1.f;for(size_t j=start/step;j<=(end-1)/step;++j)g=std::min(g,gains[j]);
+   if(g<.999f){ev.gain*=g;limited=true;}
+  }
+  if(!limited)break;
+  std::fill(mix.begin(),mix.end(),0.f);
+  for(auto& e:result.events)renderEvent(mix,*sources.at(e.id),e);
+ }
+ float peak=0;for(float x:mix)peak=std::max(peak,std::abs(x));
+ if(peak>ceiling){float gain=ceiling/peak;for(auto& e:result.events)e.gain*=gain;for(auto& x:mix)x*=gain;}
+}
+
 Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity,const Tuning& tuning){
  Result out;size_t n=size_t(rate)*frameMs/1000;if(!n||bank.empty())return out;
  overlapMs=std::clamp(overlapMs,0,frameMs/2);// Stagger smaller groups: no single 48 ms clock for all voices.
@@ -220,9 +256,10 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   total+=winit;if(initial<1e-12f||winit<1e-7f){previous.clear();continue;}
   // Shortlist plausible timbres once, then optimize actual wave correlation and spectrum jointly.
   using Pair=std::pair<float,size_t>;std::vector<Pair> shortlist;shortlist.reserve(bank.size());
-  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(sr,b.spec)/std::sqrt(b.norm);
+  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float d=0,norm=0;for(size_t z=0;z<sr.size();++z){d+=std::sqrt(std::max(0.f,sr[z]*b.spec[z]));norm+=b.spec[z];}
+   float q=d/std::sqrt(std::max(norm,1e-12f));
    if(q>0)shortlist.emplace_back(q,i);}
-  size_t keep=std::min<size_t>(64,shortlist.size());
+  size_t keep=std::min<size_t>(80,shortlist.size());
   if(keep<shortlist.size())std::nth_element(shortlist.begin(),shortlist.begin()+keep,shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});
   shortlist.resize(keep);
   // Give quiet but audible frequency regions their own candidate quota.
@@ -241,7 +278,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
     for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;d+=sr[z]*x.spec[z];norm+=x.spec[z]*x.spec[z];}
     if(d>0&&norm>1e-14f)region.emplace_back(d/std::sqrt(norm),i);
    }
-   size_t keepRegion=std::min<size_t>(32,region.size());if(keepRegion<region.size())std::nth_element(region.begin(),region.begin()+keepRegion,region.end(),[](auto& x,auto& y){return x.first>y.first;});
+   size_t keepRegion=std::min<size_t>(36,region.size());if(keepRegion<region.size())std::nth_element(region.begin(),region.begin()+keepRegion,region.end(),[](auto& x,auto& y){return x.first>y.first;});
    for(size_t j=0;j<keepRegion;++j)if(std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==region[j].second;}))shortlist.push_back(region[j]);
   }
   spectralResidual=targetMag;
@@ -250,7 +287,10 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   struct Candidate{size_t index;int start;std::vector<float> pcm;float norm;Spectrum mag;float magNorm;};std::vector<Candidate> candidates;
   for(auto [unused,i]:shortlist){auto& b=bank[i];int duration=int(b.source->size()*1000/rate);int bestStart=b.startMs;float best=-1;std::vector<float> bestPcm;
    for(int shift=-3;shift<=3;++shift){int start=b.startMs+shift;if(start<0||start+b.endMs-b.startMs>duration)continue;auto pcm=grain(*b.source,start,frameMs,b.speed,overlapMs);emphasize(pcm);float d=0,norm=0;for(size_t k=0;k<len;k+=2){d+=remain[k]*pcm[k];norm+=pcm[k]*pcm[k];}float score=d>0?d*d/std::max(norm,1e-8f):0;if(score>best){best=score;bestStart=start;bestPcm=std::move(pcm);}}
-   if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,b.spec[z]))*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
+   if(bestPcm.empty())continue;
+   // Recompute the actual shifted and faded PCM spectrum, before pre-emphasis.
+   auto exact=bestStart==b.startMs?b.spec:spectrum(grain(*b.source,bestStart,frameMs,b.speed,overlapMs),0,n);
+   float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,exact[z]))*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
   const float waveWeight=float(tuning.waveformWeight)/std::max(frameEnergy,1e-8f),specWeight=float(1-tuning.waveformWeight)/specEnergy;
@@ -291,7 +331,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
  std::fill(mixed.begin(),mixed.end(),0.f);
  for(auto& ev:out.events){size_t j=std::min(ratios.size()-1,size_t(ev.timeMs+int((ev.endMs-ev.startMs)/(2*ev.speed)))*rate/1000/block);ev.gain=std::min(1.f,ev.gain*ratios[j]);renderEvent(mixed,*sources.at(ev.id),ev);}
  polish(out,a,sources,mixed);
- normalizeMix(out,mixed);return out;
+ protectPeaks(out,a,sources,mixed,headroom);return out;
 }
 
 Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress){
@@ -299,9 +339,9 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
  Tuning tuning;auto shares=targetShares(audio);
  for(int i=0;i<4;++i)tuning.priority[i]=std::clamp(std::sqrt(shares[i]/.25),.65,1.65);
- tuning.waveformWeight=.40;
+ tuning.waveformWeight=.48;
  // Reconstruct exactly once, retaining the per-track calibration and internal polishing.
- result=match(audio,bank,frameMs,8,0,overlapMs,.999f,.12f,tuning);
+ result=match(audio,bank,frameMs,8,0,overlapMs,.96f,.20f,tuning);
  std::vector<float> rendered(audio.size(),0.f);
  for(auto& e:result.events)renderEvent(rendered,*sources.at(e.id),e);
  result.quality=compareAudio(audio,rendered);
