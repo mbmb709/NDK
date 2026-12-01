@@ -62,7 +62,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
         auto serial=m_fields->serial;
         auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
-        auto settings=Mod::get();int frame=int(settings->getSettingValue<int64_t>("frame-ms")),layers=int(settings->getSettingValue<int64_t>("layers")),budget=int(settings->getSettingValue<int64_t>("trigger-limit"));double offset=settings->getSettingValue<double>("offset");
+        auto settings=Mod::get();int frame=int(settings->getSettingValue<int64_t>("quality-frame-ms")),layers=int(settings->getSettingValue<int64_t>("quality-layers")),budget=int(settings->getSettingValue<int64_t>("trigger-limit"));double offset=settings->getSettingValue<double>("offset");
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
         async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
@@ -81,9 +81,9 @@ class $modify(SFXRebuilderUI, EditorUI) {
                         auto layer=ui->m_editorLayer;if(!layer||layer->m_isPlatformer)return;
                         if(result.events.empty()){notice("No audible matching segments found.");return;}
                         std::string objects;objects.reserve(60000);size_t count=0;size_t batch=0;auto flush=[&]{if(objects.empty())return;auto inserted=layer->createObjectsFromString(objects.c_str(),false,false);if(inserted)count+=inserted->count();objects.clear();batch=0;};
-                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{},406,{:.5f},408,{},410,{},433,1;",p.x,150.f+30.f*e.lane,e.id,e.gain,e.startMs,e.endMs);if(++batch>=500)flush();}
+                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{},405,{},406,{:.5f},408,{},410,{},409,2,411,2,433,1;",p.x,150.f+30.f*e.lane,e.id,e.pitch,e.gain,e.startMs,e.endMs);if(++batch>=500)flush();}
                         flush();layer->dirtifyTriggers();
-                        notice(fmt::format("Inserted {} SFX triggers. Analysed {} local effects. Spectral fit: {:.1f}%. Playtest to check timing and sound.",count,decoded,100*result.fit));
+                        notice(fmt::format("Inserted {} SFX triggers. Analysed {} local effects. Estimated spectral energy fit: {:.1f}% (not perceptual similarity). Playtest to check timing and sound.",count,decoded,100*result.fit));
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();

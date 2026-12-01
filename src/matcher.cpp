@@ -3,49 +3,86 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
-#include <numeric>
 #include <limits>
+#include <stdexcept>
 namespace sfx {
-static float dot(const Spectrum& a,const Spectrum& b) {float x=0; for(int i=0;i<bands;++i)x+=a[i]*b[i];return x;}
-Spectrum spectrum(const std::vector<float>& audio,size_t start,size_t length){
-    std::array<std::complex<float>,fftSize> a{};
-    length=std::min(length,audio.size()>start?audio.size()-start:0);
-    Spectrum power{}; int windows=0;
-    for(size_t off=0;off<length;off+=fftSize/2){
-        a.fill({}); size_t n=std::min<size_t>(fftSize,length-off);
-        for(size_t i=0;i<n;++i){float w=0.5f-0.5f*std::cos(2.f*std::numbers::pi_v<float>*(i+0.5f)/n);a[i]=audio[start+off+i]*w;}
-        for(unsigned i=1,j=0;i<fftSize;++i){unsigned bit=fftSize>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j)std::swap(a[i],a[j]);}
-        for(unsigned len=2;len<=fftSize;len<<=1){auto w=std::polar(1.f,-2.f*std::numbers::pi_v<float>/len);for(unsigned i=0;i<fftSize;i+=len){std::complex<float> u(1,0);for(unsigned j=0;j<len/2;++j){auto p=a[i+j],q=u*a[i+j+len/2];a[i+j]=p+q;a[i+j+len/2]=p-q;u*=w;}}}
-        for(int k=1;k<fftSize/2;++k){int b=std::min(bands-1,int((bands-1)*std::log1p(k/3.f)/std::log1p((fftSize/2-1)/3.f)));power[b]+=std::norm(a[k])/(fftSize*fftSize);}
-        ++windows; if(off+fftSize>=length)break;
-    }
-    if(windows)for(auto& x:power)x=std::sqrt(x/windows);
-    return power;
+using Raw=std::array<float,fftSize/2>;
+using Frames=std::array<Raw,slices>;
+static float dot(const Spectrum& a,const Spectrum& b){float s=0;for(size_t i=0;i<a.size();++i)s+=a[i]*b[i];return s;}
+static Raw fft(const std::vector<float>& a,size_t start,size_t len){
+    std::array<std::complex<float>,fftSize> x{};
+    len=std::min({len,size_t(fftSize),a.size()>start?a.size()-start:0});
+    Raw p{};if(!len)return p;
+    for(size_t i=0;i<len;++i){float w=.5f-.5f*std::cos(2.f*std::numbers::pi_v<float>*(i+.5f)/len);x[i]=a[start+i]*w;}
+    for(unsigned i=1,j=0;i<fftSize;++i){unsigned b=fftSize>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j)std::swap(x[i],x[j]);}
+    for(unsigned n=2;n<=fftSize;n<<=1){auto w=std::polar(1.f,-2.f*std::numbers::pi_v<float>/n);for(unsigned i=0;i<fftSize;i+=n){std::complex<float> u(1,0);for(unsigned j=0;j<n/2;++j){auto p=x[i+j],q=u*x[i+j+n/2];x[i+j]=p+q;x[i+j+n/2]=p-q;u*=w;}}}
+    for(int k=1;k<fftSize/2;++k)p[k]=std::norm(x[k])/(float(len)*len);
+    return p;
 }
-void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& audio,int frameMs){
-    const size_t n=rate*frameMs/1000; if(!n||audio.empty())return;
-    size_t count=(audio.size()+n-1)/n, step=std::max<size_t>(1,(count+15)/16);
-    for(size_t f=0;f<count;f+=step){size_t p=f*n, len=std::min(n,audio.size()-p);if(len<rate/100)continue;
-        auto spec=spectrum(audio,p,len);float norm=dot(spec,spec);if(norm<1e-8f)continue;
-        bank.push_back({id,int(p*1000/rate),int((p+len)*1000/rate),spec,norm});
+static Frames frames(const std::vector<float>& a,size_t start,size_t len){
+    return {fft(a,start,len),fft(a,start,len/2),fft(a,start+len/2,len-len/2)};
+}
+static Spectrum transform(const Frames& raw,int pitch){
+    Spectrum v{};float ratio=std::exp2(pitch/12.f);
+    static const float scale=(bands-1)/std::log1p((fftSize/2-1)/3.f);
+    for(int s=0;s<slices;++s){
+        for(int k=1;k<fftSize/2;++k){
+            float f=k*ratio;if(f>=fftSize/2)break;
+            float b=scale*std::log1p(f/3.f);
+            int i=std::clamp(int(b),0,bands-1);float w=b-i;
+            float power=raw[s][k]*(s==0?1.f:.65f);
+            v[s*bands+i]+=power*(1-w);if(i+1<bands)v[s*bands+i+1]+=power*w;
+        }
+    }
+    // Fit spectral energy rather than adding magnitudes as if phases aligned.
+    return v;
+}
+Spectrum spectrum(const std::vector<float>& a,size_t start,size_t len){return transform(frames(a,start,len),0);}
+void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int frameMs){
+    size_t n=rate*frameMs/1000;if(!n||a.size()<n)return;
+    size_t hop=std::max<size_t>(1,n/2),count=(a.size()-n)/hop+1;
+    size_t stride=std::max<size_t>(1,(count+15)/16);
+    for(size_t k=0;k<count;k+=stride){
+        auto start=k*hop;auto raw=frames(a,start,n);
+        for(int pitch=-12;pitch<=12;pitch+=2){
+            auto spec=transform(raw,pitch);float norm=dot(spec,spec);if(norm<1e-12f)continue;
+            if(bank.size()>=160000)throw std::runtime_error("SFX index too large for this device. Reduce local library or analysis quality.");
+            bank.push_back({id,int(start*1000/rate),int((start+n)*1000/rate),pitch,spec,norm});
+        }
     }
 }
-Result match(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int layers,int budget){
-    Result out; double orig=0,err=0; size_t n=rate*frameMs/1000; if(!n||bank.empty())return out;
-    for(size_t p=0;p<audio.size();p+=n){auto residual=spectrum(audio,p,n);float initial=dot(residual,residual);orig+=initial;
-        if(initial>1e-7f){std::vector<size_t> used;for(int layer=0;layer<layers;++layer){
-            size_t best=bank.size();float gain=0, improvement=0;
-            for(size_t i=0;i<bank.size();++i){auto& a=bank[i];if(std::find(used.begin(),used.end(),i)!=used.end())continue;
-                float d=dot(residual,a.spec);if(d<=0)continue;float g=std::min(1.f,d/a.norm);float score=2*g*d-g*g*a.norm;
-                if(score>improvement){improvement=score;best=i;gain=g;}}
-            if(best==bank.size()||gain<.015f||improvement<initial*.005f)break;
-            if(budget>0 && int(out.events.size())>=budget){out.capped=true;return out;}
-            auto& a=bank[best];int duration=std::min(a.endMs-a.startMs,int((audio.size()-p)*1000/rate));if(duration<=0)break;
-            out.events.push_back({a.id,int(p*1000/rate),a.startMs,a.startMs+duration,layer,gain});used.push_back(best);
-            for(int i=0;i<bands;++i)residual[i]-=gain*a.spec[i];
-            if(dot(residual,residual)<initial*.025f)break;
-        }}err+=dot(residual,residual);
+Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget){
+    Result out;double total=0,error=0;size_t n=rate*frameMs/1000;if(!n||bank.empty())return out;
+    for(size_t p=0;p<a.size();p+=n){
+        auto target=spectrum(a,p,std::min(n,a.size()-p));auto residual=target;float initial=dot(target,target);total+=initial;
+        if(initial>1e-12f){
+            std::vector<size_t> chosen;std::vector<float> gains;
+            for(int j=0;j<layers;++j){
+                size_t best=bank.size();float gain=0,improve=0;
+                for(size_t i=0;i<bank.size();++i){auto& b=bank[i];
+                    if(std::find(chosen.begin(),chosen.end(),i)!=chosen.end())continue;
+                    float d=dot(residual,b.spec);if(d<=0)continue;
+                    float g=std::clamp(d/b.norm,0.f,1.f);float q=2*g*d-g*g*b.norm;
+                    if(q>improve){improve=q;gain=g;best=i;}
+                }
+                if(best==bank.size()||gain<.0004f||improve<initial*.0008f)break;
+                chosen.push_back(best);gains.push_back(gain);
+                for(size_t z=0;z<residual.size();++z)residual[z]-=gain*bank[best].spec[z];
+                // Refit gains of all selected sounds jointly with non-negative coordinate descent.
+                for(int pass=0;pass<2;++pass)for(size_t c=0;c<chosen.size();++c){
+                    auto& b=bank[chosen[c]];float old=gains[c],next=std::clamp(old+dot(residual,b.spec)/b.norm,0.f,1.f);
+                    for(size_t z=0;z<residual.size();++z)residual[z]-=(next-old)*b.spec[z];gains[c]=next;
+                }
+                if(dot(residual,residual)<initial*.005f)break;
+            }
+            int lane=0;for(size_t j=0;j<chosen.size();++j){
+                if(gains[j]<.0004f)continue;if(budget>0&&int(out.events.size())>=budget){out.capped=true;return out;}
+                auto& b=bank[chosen[j]];int duration=std::min(b.endMs-b.startMs,int((a.size()-p)*1000/rate));if(duration<=0)continue;
+                out.events.push_back({b.id,int(p*1000/rate),b.startMs,b.startMs+duration,lane++,b.pitch,std::sqrt(gains[j])});
+            }
+        }
+        error+=dot(residual,residual);
     }
-    out.fit=orig>0?std::clamp(1-err/orig,0.,1.):1.;return out;
+    out.fit=total>0?std::clamp(1-error/total,0.,1.):1.;return out;
 }
 }
