@@ -9,3 +9,5 @@ endif()
 add_library(${PROJECT_NAME} SHARED src/main.cpp src/matcher.cpp)
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 setup_geode_mod(${PROJECT_NAME})
+
+# Retry release build after transient external CPM download failure.
