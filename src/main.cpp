@@ -63,9 +63,11 @@ void saveDiagnostics(fs::path const& dir,std::map<int,fs::path> const& files,std
  std::ofstream manifest(dir/"library.csv",std::ios::trunc);manifest<<"id,bytes,indexed\n";
  for(auto const& [id,p]:files){ec.clear();auto sz=fs::file_size(p,ec);manifest<<id<<','<<(ec?0:sz)<<','<<(sources.contains(id)?1:0)<<'\n';}manifest.close();
  // Archive only the diagnostics, not the audio the user selected. Sound library can be exported separately.
- auto zip=utils::file::Zip::create(dir/"SFX-diagnostics.zip");if(zip.isErr())throw std::runtime_error("Cannot create diagnostics ZIP");
+ auto nativeDir=Mod::get()->getSaveDir() / "diagnostics";
+ fs::remove(dir/"SFX-diagnostics.zip",ec);
+ auto zip=utils::file::Zip::create(nativeDir/"SFX-diagnostics.zip");if(zip.isErr())throw std::runtime_error("Cannot create diagnostics ZIP");
  auto archive=std::move(zip).unwrap();
- for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv"}){auto added=archive.addFrom(dir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
+ for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv"}){auto added=archive.addFrom(nativeDir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
 }
 void notice(std::string const& msg){FLAlertLayer::create("SFX Rebuilder",msg.c_str(),"OK")->show();}
 int idFor(fs::path const& file){auto s=file.stem().string();if(s.empty()||s[0]!='s')return 0;s.erase(0,1);if(s.empty()||s.size()>8||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))return 0;return std::stoi(s);}
