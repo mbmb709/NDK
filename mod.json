@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.18",
+  "version": "v0.1.19",
   "developer": "SFX Lab",
-  "description": "Texture-aware native SFX reconstruction with adaptive tonal/noise matching, lower overlap density and validated gain refinement."
+  "description": "Native SFX reconstruction with actual mixed-waveform spectral selection, continuity-aware fitting and automatic RMS recovery."
 }

@@ -30,5 +30,8 @@ int main(){
  auto noisy=sfx::compareAudio(a,noise);assert(noisy.actualFlatness[0]>noisy.targetFlatness[0]);
  assert(single.quality.peakVoices>0&&single.quality.peakVoices<=35);
  assert(single.quality.textureCorrection>=0&&single.quality.textureCorrection<=.75);
+ assert(std::isfinite(single.quality.rmsErrorDb));
+ // The new true-mix path must retain useful audible energy and bound native volumes.
+ assert(single.quality.actualRms>0.01);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }
