@@ -27,6 +27,8 @@ jobs:
           sdk: v6.1.0
           target: ${{ matrix.target }}
           combine: true
+          use-cpm-cache: false
+          ccache-variant: ""
   package:
     needs: build
     runs-on: ubuntu-latest
