@@ -25,5 +25,10 @@ int main(){
  std::vector<float> exact(.1*sfx::rate,.2f);auto wrong=exact;for(auto& x:wrong)x*=.5f;assert(sfx::compareAudio(exact,wrong).score<sfx::requiredQuality);
  auto single=sfx::autoMatch(target,two,96,48);assert(single.attempts==1);assert(!single.events.empty()&&single.accepted&&!single.capped);assert(single.quality.actualPeak<=.9601&&single.quality.actualPeak<=single.quality.targetPeak*1.12+.001);assert(std::isfinite(single.quality.timbre));assert(single.quality.stressPeak<=.9601&&single.quality.stressPeak<=single.quality.targetPeak*1.12*1.12+.001);assert(single.quality.multiscale>=0&&single.quality.multiscale<=1.00001);
  assert(sfx::bands==192);for(auto& ev:single.events){assert(ev.startMs>=0&&ev.endMs>ev.startMs&&ev.endMs<=ev.sourceDuration);assert(ev.gain>=0&&ev.gain<=1);}
+ // A broadband source must have higher measured flatness than a tonal source.
+ std::vector<float> noise(a.size());unsigned rng=12345;for(auto& x:noise){rng=rng*1664525u+1013904223u;x=.15f*(float(rng>>8)/8388608.f-1.f);}
+ auto noisy=sfx::compareAudio(a,noise);assert(noisy.actualFlatness[0]>noisy.targetFlatness[0]);
+ assert(single.quality.peakVoices>0&&single.quality.peakVoices<=35);
+ assert(single.quality.textureCorrection>=0&&single.quality.textureCorrection<=.75);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

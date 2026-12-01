@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.17",
+  "version": "v0.1.18",
   "developer": "SFX Lab",
-  "description": "Adaptive multi-band SFX reconstruction with harmonic continuity, robust timing and peak protection, automatic quality diagnostics."
+  "description": "Texture-aware native SFX reconstruction with adaptive tonal/noise matching, lower overlap density and validated gain refinement."
 }

@@ -94,7 +94,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.17\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.18\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -104,6 +104,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Strict waveform/frequency score: {:.2f}% (not perceptual similarity)\n",q.score*100);
  report+=fmt::format("Detailed spectral magnitude similarity: {:.2f}% (not perceptual similarity)\nPeak: original {:.3f} | reconstructed {:.3f}\nRMS: original {:.4f} | reconstructed {:.4f}\n",100*q.timbre,q.targetPeak,q.actualPeak,q.targetRms,q.actualRms);
  report+=fmt::format("Multiscale spectral similarity: {:.2f}%\n20 ms RMS envelope similarity: {:.2f}%\nPeak with simulated trigger timing jitter: {:.3f}\n",100*q.multiscale,100*q.envelope,q.stressPeak);
+ report+=fmt::format("Spectral flatness (energy-weighted, 50 ms windows; lower is more tonal):\n300-3000 Hz: original {:.4f} | reconstructed {:.4f}\n2000-8000 Hz: original {:.4f} | reconstructed {:.4f}\nSimultaneous SFX: mean {:.1f} | max {}\nSelected texture correction strength: {:.2f}\n",q.targetFlatness[0],q.actualFlatness[0],q.targetFlatness[1],q.actualFlatness[1],q.averageVoices,q.peakVoices,q.textureCorrection);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
