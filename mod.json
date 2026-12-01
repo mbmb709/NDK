@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.13",
+  "version": "v0.1.14",
   "developer": "SFX Lab",
   "description": "Adaptive single-pass native SFX reconstruction with automatic clipboard frequency comparison."
 }

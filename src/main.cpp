@@ -94,7 +94,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.13\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.14\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -172,7 +172,8 @@ class $modify(SFXRebuilderUI, EditorUI) {
                         auto report=frequencyReport(result.quality,count,result.events.size());
                         bool copied=utils::clipboard::write(report.c_str());
                         log::info("{}",report);
-                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. {}\n\n{}",count,decoded,copied?"Frequency comparison copied to clipboard.":"Clipboard unavailable; comparison below.",report));
+                        // Do not open a modal: long reports can hide the OK button on mobile.
+                        Notification::create(fmt::format("{} SFX added. {}",count,copied?"Report copied.":"Copy failed; see SFX Debug."),NotificationIcon::Info)->show();
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();
