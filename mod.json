@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.12",
+  "version": "v0.1.13",
   "developer": "SFX Lab",
-  "description": "Adaptive native SFX reconstruction with iterative simulated-audio quality verification before insertion."
+  "description": "Adaptive single-pass native SFX reconstruction with automatic clipboard frequency comparison."
 }

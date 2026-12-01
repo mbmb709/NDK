@@ -295,32 +295,21 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
 }
 
 Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress){
- Result best;if(audio.empty()||bank.empty())return best;
+ Result result;if(audio.empty()||bank.empty())return result;
  SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
  Tuning tuning;auto shares=targetShares(audio);
- // Starting priorities follow this file's actual spectral balance, not a fixed song profile.
  for(int i=0;i<4;++i)tuning.priority[i]=std::clamp(std::sqrt(shares[i]/.25),.65,1.65);
- constexpr int maxAttempts=6;int done=0;
- for(int attempt=0;attempt<maxAttempts;++attempt){
-  // Increase the search budget and vary the waveform/spectral tradeoff.
-  const int layers=8+2*attempt;
-  tuning.waveformWeight=std::min(.90,.40+.10*attempt);
-  auto trial=match(audio,bank,frameMs,layers,0,overlapMs,.999f,.12f,tuning);
-  std::vector<float> rendered(audio.size(),0.f);
-  for(auto& e:trial.events)renderEvent(rendered,*sources.at(e.id),e);
-  trial.quality=compareAudio(audio,rendered);
-  trial.fit=trial.quality.score;
-  done=attempt+1;
-  trial.accepted=!trial.events.empty()&&!trial.capped&&trial.quality.score>=requiredQuality;
-  if(progress)progress(done,trial.quality);
-  if(best.events.empty()||trial.accepted||trial.quality.score>best.quality.score)best=std::move(trial);
-  if(best.accepted)break;
-  // Closed-loop band calibration from the latest retained reconstruction.
-  double total=0;for(auto x:best.quality.target)total+=x;
-  for(int i=0;i<4;++i){double floor=std::max(total*.002,1e-12);double ratio=std::sqrt((best.quality.target[i]+floor)/(best.quality.actual[i]+floor));tuning.priority[i]=std::clamp(tuning.priority[i]*std::clamp(ratio,.65,1.55),.25,4.);}
- }
- best.attempts=done;
- return best;
+ tuning.waveformWeight=.40;
+ // Reconstruct exactly once, retaining the per-track calibration and internal polishing.
+ result=match(audio,bank,frameMs,8,0,overlapMs,.999f,.12f,tuning);
+ std::vector<float> rendered(audio.size(),0.f);
+ for(auto& e:result.events)renderEvent(rendered,*sources.at(e.id),e);
+ result.quality=compareAudio(audio,rendered);
+ result.fit=result.quality.score;
+ result.attempts=1;
+ result.accepted=!result.events.empty()&&!result.capped;
+ if(progress)progress(1,result.quality);
+ return result;
 }
 
 void normalizeMix(Result& result,const std::vector<float>& mix){

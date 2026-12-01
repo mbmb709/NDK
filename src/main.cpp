@@ -2,6 +2,7 @@
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/binding/SFXTriggerGameObject.hpp>
 #include <Geode/utils/file.hpp>
+#include <Geode/utils/general.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/fmod/fmod.hpp>
 #include <Geode/ui/Notification.hpp>
@@ -84,6 +85,26 @@ void saveDiagnostics(fs::path const& dir,std::map<int,fs::path> const& files,std
   if(added.isErr())log::warn("Could not archive diagnostic SFX {}",id);
  }
 }
+std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned){
+ double t=0,r=0;for(int i=0;i<4;++i){t+=q.target[i];r+=q.actual[i];}
+ auto pct=[](double x,double total){return total>0?100*x/total:0.;};
+ auto row=[&](const char* name,double x,double y){
+  const double a=pct(x,t),b=pct(y,r);
+  // Same spectral scaling for both files; energy ratio also describes absolute level.
+  std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
+  return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
+ };
+ std::string report=fmt::format("SFX Rebuilder v0.1.13\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
+ report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
+ report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
+ report+="\nDetailed middle bands:\n";
+ report+=row("Low-mid (150-500 Hz)",q.target[1],q.actual[1]);
+ report+=row("Mid (500-2000 Hz)",q.target[2],q.actual[2]);
+ report+=fmt::format("Strict waveform/frequency score: {:.2f}% (not perceptual similarity)\n",q.score*100);
+ if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
+ return report;
+}
 void notice(std::string const& msg){FLAlertLayer::create("SFX Rebuilder",msg.c_str(),"OK")->show();}
 int idFor(fs::path const& file){auto s=file.stem().string();if(s.empty()||s[0]!='s')return 0;s.erase(0,1);if(s.empty()||s.size()>8||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))return 0;return std::stoi(s);}
 std::map<int,fs::path> scan(fs::path const& path){std::map<int,fs::path> out;std::error_code ec;if(!fs::is_directory(path,ec))return out;for(fs::directory_iterator it(path,fs::directory_options::skip_permission_denied,ec),end;it!=end&&!ec;it.increment(ec)){if(it->is_regular_file(ec)&&it->path().extension()==".ogg"){int id=idFor(it->path());if(id>0)out[id]=it->path();}ec.clear();}return out;}
@@ -122,15 +143,13 @@ class $modify(SFXRebuilderUI, EditorUI) {
                     if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
                     auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
-                        geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Auto Quality {}/6: {:.2f}% / 99%",attempt,q.score*100),NotificationIcon::Info)->show();});
+                        geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Reconstruction {} complete: {:.2f}%",attempt,q.score*100),NotificationIcon::Info)->show();});
                     });if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
                     try{saveDiagnostics(diagnostics,files,bank,result,target.size());}catch(std::exception const& e){log::warn("SFX diagnostic export failed: {}",e.what());}
                     geode::queueInMainThread([serial,result=std::move(result),decoded,offset,diagnostics]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;
                         auto layer=ui->m_editorLayer;if(!layer||layer->m_isPlatformer)return;
-                        if(!result.accepted||result.quality.score<sfx::requiredQuality||result.events.empty()){
-                            notice(fmt::format("Quality gate: {:.2f}% / 99% after {} attempts. Waveform {:.2f}%; bass {:.2f}%, low-mid {:.2f}%, mid {:.2f}%, high {:.2f}%. No triggers inserted. Export SFX Debug to inspect the best result or download additional native SFX and retry.",100*result.quality.score,result.attempts,100*result.quality.waveform,100*result.quality.bandScore[0],100*result.quality.bandScore[1],100*result.quality.bandScore[2],100*result.quality.bandScore[3]));return;
-                        }
+                        if(result.events.empty()){notice("No audible matching segments found.");return;}
                         // Populate real SFX fields, not guessed numeric serialization keys.
                         std::string objects;objects.reserve(60000);size_t count=0;std::vector<sfx::Event> pending;
                         auto flush=[&]{
@@ -150,7 +169,10 @@ class $modify(SFXRebuilderUI, EditorUI) {
                         };
                         for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{};",p.x,150.f+30.f*e.lane,e.id);pending.push_back(e);if(pending.size()>=500)flush();}
                         flush();layer->dirtifyTriggers();
-                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. Verified simulated quality: {:.2f}%. Diagnostic ZIP (if export succeeded): {}",count,decoded,result.quality.score*100,utf8(diagnostics/"SFX-diagnostics.zip")));
+                        auto report=frequencyReport(result.quality,count,result.events.size());
+                        bool copied=utils::clipboard::write(report.c_str());
+                        log::info("{}",report);
+                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. {}\n\n{}",count,decoded,copied?"Frequency comparison copied to clipboard.":"Clipboard unavailable; comparison below.",report));
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();
