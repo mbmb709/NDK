@@ -49,6 +49,24 @@ std::vector<float> decode(FMOD::System* sys,fs::path const& path,int maxSeconds)
         }if(read<wanted)break;}
     return res;
 }
+// Local diagnostic files contain only reconstructed audio and native SFX data, never the imported source.
+void saveDiagnostics(fs::path const& dir,std::map<int,fs::path> const& files,std::vector<sfx::Atom> const& bank,sfx::Result const& result,size_t samples){
+ std::error_code ec;fs::create_directories(dir,ec);if(ec)throw std::runtime_error("Cannot create diagnostics directory");
+ std::map<int,std::shared_ptr<const std::vector<float>>> sources;for(auto const& b:bank)sources.try_emplace(b.id,b.source);
+ std::vector<float> mix(samples,0.f);for(auto const& e:result.events)sfx::renderEvent(mix,*sources.at(e.id),e);
+ std::ofstream wav(dir/"reconstructed.wav",std::ios::binary|std::ios::trunc);if(!wav)throw std::runtime_error("Cannot write diagnostic audio");
+ auto u16=[&](uint16_t n){char b[2]={char(n),char(n>>8)};wav.write(b,2);};auto u32=[&](uint32_t n){char b[4]={char(n),char(n>>8),char(n>>16),char(n>>24)};wav.write(b,4);};
+ uint32_t size=uint32_t(mix.size()*2);wav.write("RIFF",4);u32(size+36);wav.write("WAVEfmt ",8);u32(16);u16(1);u16(1);u32(sfx::rate);u32(sfx::rate*2);u16(2);u16(16);wav.write("data",4);u32(size);
+ for(float x:mix)u16(uint16_t(int16_t(std::lround(std::clamp(x,-1.f,1.f)*32767))));wav.close();
+ std::ofstream csv(dir/"triggers.csv",std::ios::trunc);csv<<"id,time_ms,start_ms,end_ms,pitch_index,speed,gain,fade_in_ms,fade_out_ms,source_duration_ms\n";
+ for(auto const& e:result.events)csv<<e.id<<','<<e.timeMs<<','<<e.startMs<<','<<e.endMs<<','<<e.pitch<<','<<e.speed<<','<<e.gain<<','<<e.fadeIn<<','<<e.fadeOut<<','<<e.sourceDuration<<'\n';csv.close();
+ std::ofstream manifest(dir/"library.csv",std::ios::trunc);manifest<<"id,bytes,indexed\n";
+ for(auto const& [id,p]:files){ec.clear();auto sz=fs::file_size(p,ec);manifest<<id<<','<<(ec?0:sz)<<','<<(sources.contains(id)?1:0)<<'\n';}manifest.close();
+ // Archive only the diagnostics, not the audio the user selected. Sound library can be exported separately.
+ auto zip=utils::file::Zip::create(dir/"SFX-diagnostics.zip");if(zip.isErr())throw std::runtime_error("Cannot create diagnostics ZIP");
+ auto archive=std::move(zip).unwrap();
+ for(auto const* name:{"reconstructed.wav","triggers.csv","library.csv"}){auto added=archive.addFrom(dir/name);if(added.isErr())throw std::runtime_error("Cannot add diagnostics file");}
+}
 void notice(std::string const& msg){FLAlertLayer::create("SFX Rebuilder",msg.c_str(),"OK")->show();}
 int idFor(fs::path const& file){auto s=file.stem().string();if(s.empty()||s[0]!='s')return 0;s.erase(0,1);if(s.empty()||s.size()>8||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))return 0;return std::stoi(s);}
 std::map<int,fs::path> scan(fs::path const& path){std::map<int,fs::path> out;std::error_code ec;if(!fs::is_directory(path,ec))return out;for(fs::directory_iterator it(path,fs::directory_options::skip_permission_denied,ec),end;it!=end&&!ec;it.increment(ec)){if(it->is_regular_file(ec)&&it->path().extension()==".ogg"){int id=idFor(it->path());if(id>0)out[id]=it->path();}ec.clear();}return out;}
@@ -57,27 +75,37 @@ class $modify(SFXRebuilderUI, EditorUI) {
     struct Fields { unsigned long long serial=0; };
     bool init(LevelEditorLayer* layer){if(!EditorUI::init(layer))return false;m_fields->serial=++editorSerial;
         auto menu=CCMenu::create();menu->setID("sfx-rebuilder-menu"_spr);auto size=CCDirector::sharedDirector()->getWinSize();menu->setPosition({size.width-54.f,size.height-45.f});
-        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);addChild(menu,100);return true;}
+        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);button->setPosition({0,0});auto exportSprite=ButtonSprite::create("SFX Debug");exportSprite->setScale(.48f);auto exportButton=CCMenuItemSpriteExtra::create(exportSprite,this,menu_selector(SFXRebuilderUI::onExport));exportButton->setPosition({0,-24});menu->addChild(exportButton);addChild(menu,100);return true;}
+    void onExport(CCObject*){
+        auto dir=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
+        auto source=dir/"SFX-diagnostics.zip";std::error_code ec;if(busy){notice("An import is running.");return;}if(!fs::is_regular_file(source,ec)){notice("Import audio once before exporting diagnostics.");return;}
+        utils::file::FilePickOptions options;options.filters.push_back({"ZIP archive",{"*.zip"}});
+        async::spawn(utils::file::pick(utils::file::PickMode::SaveFile,std::move(options)),[source](utils::file::PickResult result){
+            if(!result.isOk())return;auto selected=result.unwrap();if(!selected)return;auto target=fs::u8path(std::string(selected->string()));if(target.extension()!=".zip")target+=".zip";
+            std::error_code ec;fs::copy_file(source,target,fs::copy_options::overwrite_existing,ec);if(ec)notice("Could not save diagnostics: "+ec.message());else notice("Diagnostics saved: "+utf8(target));
+        });
+    }
     void onImport(CCObject*){
         if(busy.exchange(true)){notice("An import is already running.");return;}
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
-        auto serial=m_fields->serial;
+        auto serial=m_fields->serial;auto diagnostics=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
         auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
         constexpr int frame=96,layers=20,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
-        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds](utils::file::PickResult result){
+        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
             if(serial!=editorSerial||!EditorUI::get()){busy=false;return;}
             log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()){busy=false;notice("No local SFX found. Download some SFX in GD first. Cache: "+utf8(library));return;}
             Notification::create("Analysing audio and local SFX...",NotificationIcon::Info)->show();
-            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds]() mutable {
+            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
                     std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds);}}
                     if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
                     auto result=sfx::match(target,bank,frame,layers,budget,overlap,headroom,continuity);if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
-                    geode::queueInMainThread([serial,result=std::move(result),decoded,offset]() mutable {
+                    try{saveDiagnostics(diagnostics,files,bank,result,target.size());}catch(std::exception const& e){log::warn("SFX diagnostic export failed: {}",e.what());}
+                    geode::queueInMainThread([serial,result=std::move(result),decoded,offset,diagnostics]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;
                         auto layer=ui->m_editorLayer;if(!layer||layer->m_isPlatformer)return;
                         if(result.events.empty()){notice("No audible matching segments found.");return;}
@@ -100,7 +128,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
                         };
                         for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{};",p.x,150.f+30.f*e.lane,e.id);pending.push_back(e);if(pending.size()>=500)flush();}
                         flush();layer->dirtifyTriggers();
-                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. Full audio reconstruction completed. Test playback in the level.",count,decoded));
+                        notice(fmt::format("Inserted {} SFX triggers using {} local effects. Full audio reconstruction completed. Diagnostic ZIP (if export succeeded): {}",count,decoded,utf8(diagnostics/"SFX-diagnostics.zip")));
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();
