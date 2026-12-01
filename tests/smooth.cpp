@@ -24,5 +24,6 @@ int main(){
  auto reversed=target;for(auto& x:reversed)x=-x;assert(sfx::compareAudio(target,reversed).score<sfx::requiredQuality);
  std::vector<float> exact(.1*sfx::rate,.2f);auto wrong=exact;for(auto& x:wrong)x*=.5f;assert(sfx::compareAudio(exact,wrong).score<sfx::requiredQuality);
  auto single=sfx::autoMatch(target,two,96,48);assert(single.attempts==1);assert(!single.events.empty()&&single.accepted&&!single.capped);assert(single.quality.actualPeak<=.9601&&single.quality.actualPeak<=single.quality.targetPeak*1.12+.001);assert(std::isfinite(single.quality.timbre));
+ assert(sfx::bands==160);for(auto& ev:single.events){assert(ev.startMs>=0&&ev.endMs>ev.startMs&&ev.endMs<=ev.sourceDuration);assert(ev.gain>=0&&ev.gain<=1);}
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

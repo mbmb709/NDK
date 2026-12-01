@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.15",
+  "version": "v0.1.16",
   "developer": "SFX Lab",
-  "description": "Adaptive single reconstruction with refined timbre selection, timing and native trigger peak control."
+  "description": "Adaptive harmonic-aware reconstruction, source-continuity matching and moderate bass playback compensation."
 }
