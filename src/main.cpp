@@ -62,26 +62,26 @@ class $modify(SFXRebuilderUI, EditorUI) {
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
         auto serial=m_fields->serial;
         auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
-        auto settings=Mod::get();int frame=int(settings->getSettingValue<int64_t>("quality-frame-ms")),layers=int(settings->getSettingValue<int64_t>("quality-layers")),budget=int(settings->getSettingValue<int64_t>("trigger-limit"));double offset=settings->getSettingValue<double>("offset");
+        auto settings=Mod::get();int frame=int(settings->getSettingValue<int64_t>("quality-frame-ms")),layers=int(settings->getSettingValue<int64_t>("quality-layers")),budget=int(settings->getSettingValue<int64_t>("trigger-limit"));double offset=settings->getSettingValue<double>("offset");int overlap=int(settings->getSettingValue<int64_t>("smooth-overlap"));float headroom=float(settings->getSettingValue<double>("smooth-headroom")),continuity=float(settings->getSettingValue<double>("smooth-continuity"));
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
-        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset](utils::file::PickResult result){
+        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
             if(serial!=editorSerial||!EditorUI::get()){busy=false;return;}
             log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()){busy=false;notice("No local SFX found. Download some SFX in GD first. Cache: "+utf8(library));return;}
             Notification::create("Analysing audio and local SFX...",NotificationIcon::Info)->show();
-            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset]() mutable {
+            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
                     std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame);}}
                     if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
-                    auto result=sfx::match(target,bank,frame,layers,budget);if(result.capped)throw std::runtime_error("Trigger budget exceeded. Set Trigger limit to 0 (unlimited) or increase it; no objects were inserted.");
+                    auto result=sfx::match(target,bank,frame,layers,budget,overlap,headroom,continuity);if(result.capped)throw std::runtime_error("Trigger budget exceeded. Set Trigger limit to 0 (unlimited) or increase it; no objects were inserted.");
                     geode::queueInMainThread([serial,result=std::move(result),decoded,offset]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;
                         auto layer=ui->m_editorLayer;if(!layer||layer->m_isPlatformer)return;
                         if(result.events.empty()){notice("No audible matching segments found.");return;}
                         std::string objects;objects.reserve(60000);size_t count=0;size_t batch=0;auto flush=[&]{if(objects.empty())return;auto inserted=layer->createObjectsFromString(objects.c_str(),false,false);if(inserted)count+=inserted->count();objects.clear();batch=0;};
-                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{},405,{},406,{:.5f},408,{},410,{},409,2,411,2,433,1;",p.x,150.f+30.f*e.lane,e.id,e.pitch,e.gain,e.startMs,e.endMs);if(++batch>=500)flush();}
+                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{},405,{},406,{:.5f},408,{},410,{},409,{},411,{},433,1;",p.x,150.f+30.f*e.lane,e.id,e.pitch,e.gain,e.startMs,e.endMs,e.fadeIn,e.fadeOut);if(++batch>=500)flush();}
                         flush();layer->dirtifyTriggers();
                         notice(fmt::format("Inserted {} SFX triggers. Analysed {} local effects. Estimated spectral energy fit: {:.1f}% (not perceptual similarity). Playtest to check timing and sound.",count,decoded,100*result.fit));
                     });

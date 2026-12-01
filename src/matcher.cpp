@@ -51,9 +51,11 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
         }
     }
 }
-Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget){
+Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity){
     Result out;double total=0,error=0;size_t n=rate*frameMs/1000;if(!n||bank.empty())return out;
-    for(size_t p=0;p<a.size();p+=n){
+    overlapMs=std::clamp(overlapMs,0,frameMs/3); const size_t hop=std::max<size_t>(1,n-size_t(rate*overlapMs/1000));
+    std::vector<size_t> previous;
+    for(size_t p=0;p<a.size();p+=hop){
         auto target=spectrum(a,p,std::min(n,a.size()-p));auto residual=target;float initial=dot(target,target);total+=initial;
         if(initial>1e-12f){
             std::vector<size_t> chosen;std::vector<float> gains;
@@ -63,7 +65,8 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
                     if(std::find(chosen.begin(),chosen.end(),i)!=chosen.end())continue;
                     float d=dot(residual,b.spec);if(d<=0)continue;
                     float g=std::clamp(d/b.norm,0.f,1.f);float q=2*g*d-g*g*b.norm;
-                    if(q>improve){improve=q;gain=g;best=i;}
+                    float preference=1.f; for(auto pi:previous){auto& old=bank[pi];if(old.id==b.id && old.pitch==b.pitch && std::abs(b.startMs-old.startMs-(frameMs-overlapMs))<=frameMs/2){preference+=continuity;break;}}
+                    if(q*preference>improve){improve=q*preference;gain=g;best=i;}
                 }
                 if(best==bank.size()||gain<.0004f||improve<initial*.0008f)break;
                 chosen.push_back(best);gains.push_back(gain);
@@ -75,12 +78,14 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
                 }
                 if(dot(residual,residual)<initial*.005f)break;
             }
+            float sum=0;for(float g:gains)if(g>=.0004f)sum+=std::sqrt(g);float scale=std::clamp(headroom,.1f,1.f)/std::max(1.f,sum/1.6f);
             int lane=0;for(size_t j=0;j<chosen.size();++j){
                 if(gains[j]<.0004f)continue;if(budget>0&&int(out.events.size())>=budget){out.capped=true;return out;}
                 auto& b=bank[chosen[j]];int duration=std::min(b.endMs-b.startMs,int((a.size()-p)*1000/rate));if(duration<=0)continue;
-                out.events.push_back({b.id,int(p*1000/rate),b.startMs,b.startMs+duration,lane++,b.pitch,std::sqrt(gains[j])});
+                int fade=std::min(overlapMs,duration/2);out.events.push_back({b.id,int(p*1000/rate),b.startMs,b.startMs+duration,lane++,b.pitch,fade,fade,std::sqrt(gains[j])*scale});
             }
-        }
+            previous=std::move(chosen);
+        }else previous.clear();
         error+=dot(residual,residual);
     }
     out.fit=total>0?std::clamp(1-error/total,0.,1.):1.;return out;

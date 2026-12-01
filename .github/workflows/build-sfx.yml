@@ -6,7 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++23 -O2 src/matcher.cpp tests/smooth.cpp -o /tmp/sfx-test && /tmp/sfx-test
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
