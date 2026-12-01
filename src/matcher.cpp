@@ -39,7 +39,7 @@ Result match(const std::vector<float>& audio,const std::vector<Atom>& bank,int f
                 float d=dot(residual,a.spec);if(d<=0)continue;float g=std::min(1.f,d/a.norm);float score=2*g*d-g*g*a.norm;
                 if(score>improvement){improvement=score;best=i;gain=g;}}
             if(best==bank.size()||gain<.015f||improvement<initial*.005f)break;
-            if(int(out.events.size())>=budget){out.capped=true;return out;}
+            if(budget>0 && int(out.events.size())>=budget){out.capped=true;return out;}
             auto& a=bank[best];int duration=std::min(a.endMs-a.startMs,int((audio.size()-p)*1000/rate));if(duration<=0)break;
             out.events.push_back({a.id,int(p*1000/rate),a.startMs,a.startMs+duration,layer,gain});used.push_back(best);
             for(int i=0;i<bands;++i)residual[i]-=gain*a.spec[i];

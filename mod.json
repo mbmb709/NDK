@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.1",
+  "version": "v0.1.2",
   "developer": "SFX Lab",
   "description": "Approximate imported audio with editable native Geometry Dash SFX triggers.",
   "settings": {
@@ -24,19 +24,19 @@
       "min": 0,
       "max": 3600
     },
-    "budget": {
-      "type": "int",
-      "name": "Maximum triggers",
-      "default": 6000,
-      "min": 100,
-      "max": 30000
-    },
     "frame-ms": {
       "type": "int",
       "name": "Frame duration (ms)",
       "default": 80,
       "min": 40,
       "max": 120
+    },
+    "trigger-limit": {
+      "type": "int",
+      "name": "Trigger limit (0 = unlimited)",
+      "default": 0,
+      "min": 0,
+      "max": 180000
     }
   }
 }
