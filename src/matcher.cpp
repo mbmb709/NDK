@@ -30,7 +30,7 @@ static Spectrum transform(const Frames& raw,int pitch){
             float f=k*ratio;if(f>=fftSize/2)break;
             float b=scale*std::log1p(f/3.f);
             int i=std::clamp(int(b),0,bands-1);float w=b-i;
-            float power=raw[s][k]*(s==0?1.f:.65f);
+            float hz=f*rate/fftSize;float perceptual=1.f+std::min(12.f,hz/180.f);float power=raw[s][k]*(s==0?1.f:.65f)*perceptual;
             v[s*bands+i]+=power*(1-w);if(i+1<bands)v[s*bands+i+1]+=power*w;
         }
     }
@@ -54,6 +54,10 @@ static Wave wave(const std::vector<float>& a,size_t start,size_t len){
  for(size_t k=lo;k<hi&&k<a.size();++k){s+=a[k];++count;}out[j]=count?s/count:0.f;}
  return out;
 }
+static void emphasize(std::vector<float>& x){
+ float last=0;
+ for(auto& v:x){float now=v;v=now-.86f*last;last=now;}
+}
 static std::vector<float> grain(const std::vector<float>& a,int startMs,int durationMs,float speed,int fadeMs){
  size_t n=size_t(rate)*durationMs/1000;std::vector<float> out(n);double start=double(startMs)*rate/1000;
  size_t fade=size_t(rate)*fadeMs/1000;
@@ -65,8 +69,8 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
  for(int pi=0;pi<13;++pi){
   float speed=speeds[pi];if(!std::isfinite(speed)||speed<.25f||speed>4.f)continue;
   int sourceMs=std::max(1,int(std::lround(frameMs*speed)));if(duration<sourceMs)continue;
-  int hop=std::max(4,frameMs/2);int available=duration-sourceMs;
-  int step=std::max(hop,(available+11)/12);
+  int hop=std::max(4,frameMs/3);int available=duration-sourceMs;
+  int step=std::max(hop,(available+19)/20);
   for(int start=0;start<=available;start+=step){
    auto pcm=grain(a,start,frameMs,speed,fade);
    auto spec=spectrum(pcm,0,pcm.size());float norm=dot(spec,spec);auto w=wave(pcm,0,pcm.size());float wn=wdot(w,w);
@@ -83,20 +87,26 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
  std::vector<float> mixed(a.size(),0.f);
  double total=0,error=0;std::vector<size_t> previous;
  for(size_t p=0;p<a.size();p+=hop){
-  size_t len=std::min(n,a.size()-p);auto target=spectrum(a,p,len);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto wr=wave(remain,0,n);
-  auto sr=spectrum(remain,0,n);float initial=dot(sr,sr),winit=wdot(wr,wr);
+  size_t len=std::min(n,a.size()-p);auto target=spectrum(a,p,len);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto sr=spectrum(remain,0,n);emphasize(remain);auto wr=wave(remain,0,n);
+  float initial=dot(sr,sr),winit=wdot(wr,wr);
   total+=winit;if(initial<1e-12f||winit<1e-7f){previous.clear();continue;}
   // Shortlist plausible timbres once, then optimize actual wave correlation and spectrum jointly.
   using Pair=std::pair<float,size_t>;std::vector<Pair> shortlist;shortlist.reserve(bank.size());
-  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(target,b.spec)/std::sqrt(b.norm);
+  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(sr,b.spec)/std::sqrt(b.norm);
    if(q>0)shortlist.emplace_back(q,i);}
-  size_t keep=std::min<size_t>(96,shortlist.size());
+  size_t keep=std::min<size_t>(112,shortlist.size());
   if(keep<shortlist.size())std::nth_element(shortlist.begin(),shortlist.begin()+keep,shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});
   shortlist.resize(keep);
-  std::vector<size_t> chosen;std::vector<float> gains;std::vector<int> starts;std::vector<std::vector<float>> grains;
+  // Add independent treble candidates, rather than letting bass occupy the entire shortlist.
+  std::vector<Pair> bright;bright.reserve(bank.size());
+  const int cutoff=int((bands-1)*std::log1p((1800.f*fftSize/rate)/3.f)/std::log1p((fftSize/2-1)/3.f));
+  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float d=0,norm=0;for(int s=0;s<slices;++s)for(int k=cutoff;k<bands;++k){auto z=s*bands+k;d+=sr[z]*b.spec[z];norm+=b.spec[z]*b.spec[z];}if(d>0&&norm>1e-14f)bright.emplace_back(d/std::sqrt(norm),i);}
+  size_t bk=std::min<size_t>(48,bright.size());if(bk<bright.size())std::nth_element(bright.begin(),bright.begin()+bk,bright.end(),[](auto& x,auto& y){return x.first>y.first;});
+  for(size_t j=0;j<bk;++j)if(std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==bright[j].second;}))shortlist.push_back(bright[j]);
+  std::vector<size_t> chosen;std::vector<float> gains;std::vector<int> starts;
   struct Candidate{size_t index;int start;std::vector<float> pcm;float norm;};std::vector<Candidate> candidates;
   for(auto [unused,i]:shortlist){auto& b=bank[i];int duration=int(b.source->size()*1000/rate);int bestStart=b.startMs;float best=-1;std::vector<float> bestPcm;
-   for(int shift=-2;shift<=2;++shift){int start=b.startMs+shift;if(start<0||start+b.endMs-b.startMs>duration)continue;auto pcm=grain(*b.source,start,frameMs,b.speed,overlapMs);float d=0,norm=0;for(size_t k=0;k<len;k+=3){d+=remain[k]*pcm[k];norm+=pcm[k]*pcm[k];}float score=d>0?d*d/std::max(norm,1e-8f):0;if(score>best){best=score;bestStart=start;bestPcm=std::move(pcm);}}
+   for(int shift=-3;shift<=3;++shift){int start=b.startMs+shift;if(start<0||start+b.endMs-b.startMs>duration)continue;auto pcm=grain(*b.source,start,frameMs,b.speed,overlapMs);emphasize(pcm);float d=0,norm=0;for(size_t k=0;k<len;k+=2){d+=remain[k]*pcm[k];norm+=pcm[k]*pcm[k];}float score=d>0?d*d/std::max(norm,1e-8f):0;if(score>best){best=score;bestStart=start;bestPcm=std::move(pcm);}}
    if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f)candidates.push_back({i,bestStart,std::move(bestPcm),norm});
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
@@ -110,7 +120,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
     for(auto k:previous){auto& old=bank[k];if(old.id==b.id&&old.pitch==b.pitch&&std::abs(c.start-old.startMs-int(hop*1000/rate*b.speed))<=frameMs/2){q*=1+continuity;break;}}
     if(q>bestScore){bestScore=q;bestGain=g;best=ci;}
    }
-   if(best==candidates.size()||bestScore<frameEnergy*.001f||bestGain<.025f)break;
+   if(best==candidates.size()||bestScore<frameEnergy*.0004f||bestGain<.012f)break;
    auto& c=candidates[best];used.push_back(best);chosen.push_back(c.index);gains.push_back(bestGain);starts.push_back(c.start);
    for(size_t k=0;k<len;++k)remain[k]-=bestGain*c.pcm[k];
    for(int pass=0;pass<2;++pass)for(size_t u=0;u<used.size();++u){
@@ -120,7 +130,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    }
   }
   for(size_t j=0;j<chosen.size();++j){
-   if(gains[j]<.025f)continue;if(budget>0&&int(out.events.size())>=budget){out.capped=true;return out;}
+   if(gains[j]<.012f)continue;if(budget>0&&int(out.events.size())>=budget){out.capped=true;return out;}
    auto& b=bank[chosen[j]];int dur=std::min(frameMs,int(len*1000/rate));if(dur<1)continue;
    int sourceDuration=int(b.source->size()*1000/rate);int end=std::min(sourceDuration,starts[j]+std::max(1,int(std::lround(dur*b.speed))));
    int fade=std::min(overlapMs,dur/2);float g=gains[j];

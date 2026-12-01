@@ -63,7 +63,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
         auto serial=m_fields->serial;
         auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
-        constexpr int frame=64,layers=16,budget=0,overlap=24;constexpr double offset=0;constexpr float headroom=.92f,continuity=.24f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
+        constexpr int frame=96,layers=20,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
         async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}

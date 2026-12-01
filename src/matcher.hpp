@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <memory>
 namespace sfx {
-constexpr int rate=24000,bands=80,slices=3,fftSize=2048,wavePoints=512;
+constexpr int rate=24000,bands=80,slices=3,fftSize=4096,wavePoints=512;
 using Spectrum=std::array<float,bands*slices>;
 using Wave=std::array<float,wavePoints>;
 using Speeds=std::array<float,13>;
