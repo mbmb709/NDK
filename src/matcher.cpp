@@ -81,6 +81,100 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
   }
  }
 }
+
+using SourceMap=std::map<int,std::shared_ptr<const std::vector<float>>>;
+using Quad=std::array<double,4>;
+using Samples=std::vector<float>;
+// Butterworth filters at the fixed 24 kHz analysis rate: 150, 500, 2000 Hz crossovers.
+struct Biquad { double b0,b1,b2,a1,a2; };
+static void applyBiquad(Samples& x,Biquad c){
+ double z1=0,z2=0;
+ for(auto& s:x){double in=s,y=c.b0*in+z1;z1=c.b1*in-c.a1*y+z2;z2=c.b2*in-c.a2*y;s=float(y);}
+}
+static Samples filterBand(Samples x,int band){
+ if(band==0)applyBiquad(x,{.0003750696163,.0007501392326,.0003750696163,-1.944477657767,.945977936232});
+ if(band==1){applyBiquad(x,{.00197006990225,.00394013980451,.00197006990225,-1.898044995116,.910762805656});applyBiquad(x,{1,-2,1,-1.962584740621,.964533152747});}
+ if(band==2){applyBiquad(x,{.0299545822081,.0599091644162,.0299545822081,-1.483593222057,.658273623533});applyBiquad(x,{1,-2,1,-1.851415359120,.872071877958});}
+ if(band==3)applyBiquad(x,{.689306168768,-1.378612337536,.689306168768,-1.279632424998,.477592250073});
+ return x;
+}
+static Samples eventPCM(Event e,const SourceMap& sources){
+ if(e.speed<=0||e.endMs<=e.startMs)return {};
+ size_t n=size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed)));
+ if(n>size_t(rate))return {};
+ Samples x(n,0.f);e.timeMs=0;e.gain=1;renderEvent(x,*sources.at(e.id),e);return x;
+}
+static size_t samplePos(const Event& e){return size_t(std::max(0,e.timeMs))*rate/1000;}
+static void polish(Result& result,const Samples& target,const SourceMap& sources,Samples& mixed){
+ auto& events=result.events;if(events.empty()||target.empty())return;
+ // Refine actual trigger launch times by up to 3 ms, preserving source and fade.
+ // Coordinate descent considers the real overlap residual across the entire track.
+ Samples residual(target.size());
+ for(size_t k=0;k<target.size();++k)residual[k]=target[k]-mixed[k];
+ std::vector<int> originalTime;std::vector<float> originalGain;
+ originalTime.reserve(events.size());originalGain.reserve(events.size());
+ for(auto& e:events){originalTime.push_back(e.timeMs);originalGain.push_back(e.gain);}
+ for(int pass=0;pass<3;++pass)for(size_t j=0;j<events.size();++j){
+  size_t i=(pass%2)?events.size()-1-j:j;auto& e=events[i];auto pcm=eventPCM(e,sources);size_t n=pcm.size(),p=samplePos(e);
+  if(!n||p+n>=target.size())continue;
+  double norm=0;for(size_t k=0;k<n;++k){norm+=double(pcm[k])*pcm[k];residual[p+k]+=e.gain*pcm[k];}
+  if(norm<1e-10){for(size_t k=0;k<n;++k)residual[p+k]-=e.gain*pcm[k];continue;}
+  double best=-1e30;float gBest=e.gain;int tBest=e.timeMs;
+  for(int sh=-3;sh<=3;++sh){int t=originalTime[i]+sh;if(t<0)continue;size_t q=size_t(t)*rate/1000;if(q+n>=target.size())continue;
+   double d=0;for(size_t k=0;k<n;++k)d+=double(pcm[k])*residual[q+k];
+   double g=std::clamp((d+norm*originalGain[i])/(2*norm),0.,1.);double delta=g-originalGain[i];
+   double score=2*g*d-g*g*norm-norm*delta*delta;
+   if(score>best){best=score;gBest=float(g);tBest=t;}
+  }
+  e.gain=gBest;e.timeMs=tBest;p=samplePos(e);for(size_t k=0;k<n;++k)residual[p+k]-=e.gain*pcm[k];
+ }
+ // Assign each grain to its most characteristic spectral region, using real PCM.
+ std::vector<int> group(events.size(),0);
+ const Quad shares{.60,.20,.13,.07};
+ for(size_t i=0;i<events.size();++i){auto pcm=eventPCM(events[i],sources);double best=-1;
+  for(int b=0;b<4;++b){auto f=filterBand(pcm,b);double e=0;for(float x:f)e+=double(x)*x;e/=shares[b];if(e>best){best=e;group[i]=b;}}
+ }
+ // Use short, overlapping analysis windows, without allocating four full-song buffers.
+ // Fit band energies including phase interference between groups.
+ const size_t step=rate/10;const size_t blocks=(target.size()+step-1)/step;
+ std::vector<Quad> scales(blocks,Quad{1,1,1,1});std::vector<size_t> order(events.size());
+ for(size_t i=0;i<order.size();++i)order[i]=i;
+ std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return events[a].timeMs<events[b].timeMs;});
+ size_t first=0;
+ for(size_t j=0;j<blocks;++j){
+  size_t lo=j*step>step?j*step-step:0,hi=std::min(target.size(),(j+2)*step);
+  size_t warm=lo>step?lo-step:0,n=hi-warm,off=lo-warm;if(!n)continue;
+  std::array<Samples,4> groups;for(auto& x:groups)x.assign(n,0.f);
+  while(first<order.size()&&samplePos(events[order[first]])+size_t(rate)<warm)++first;
+  for(size_t k=first;k<order.size();++k){size_t i=order[k];auto& e=events[i];size_t p=samplePos(e);if(p>=hi)break;
+   size_t dur=size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed)));if(p+dur<=warm)continue;
+   auto pcm=eventPCM(e,sources);for(size_t q=0;q<pcm.size()&&p+q<hi;++q)if(p+q>=warm)groups[group[i]][p+q-warm]+=e.gain*pcm[q];
+  }
+  Samples tar(target.begin()+warm,target.begin()+hi);
+  std::array<std::array<Quad,4>,4> R{};Quad D{};double total=0;
+  for(int b=0;b<4;++b){auto ft=filterBand(tar,b);std::array<Samples,4> fg;for(int g=0;g<4;++g)fg[g]=filterBand(groups[g],b);
+   for(size_t k=off;k<n;++k){D[b]+=double(ft[k])*ft[k];for(int g=0;g<4;++g)for(int h=0;h<=g;++h)R[b][g][h]+=double(fg[g][k])*fg[h][k];}
+   for(int g=0;g<4;++g)for(int h=0;h<g;++h)R[b][h][g]=R[b][g][h];total+=D[b];
+  }
+  auto cost=[&](const Quad& q){double loss=0;for(int b=0;b<4;++b){double power=0;for(int g=0;g<4;++g)for(int h=0;h<4;++h)power+=q[g]*R[b][g][h]*q[h];double delta=std::sqrt(std::max(0.,power))-std::sqrt(D[b]);loss+=delta*delta/std::max({D[b],total*.015,1e-8});double r=q[b]-1;loss+=.01*r*r;}return loss;};
+  Quad q{1,1,1,1};double best=cost(q);
+  for(double delta:{.4,.2,.1,.05,.025})for(int sweep=0;sweep<4;++sweep)for(int g=0;g<4;++g){
+   Quad up=q,down=q;up[g]=std::clamp(q[g]+delta,.4,2.4);down[g]=std::clamp(q[g]-delta,.4,2.4);
+   double a=cost(up),b=cost(down);if(a<best&&a<=b){q=up;best=a;}else if(b<best){q=down;best=b;}
+  }
+  scales[j]=q;
+ }
+ // Interpolate gain corrections at each event's midpoint; keep native volume <= 1.
+ std::fill(mixed.begin(),mixed.end(),0.f);
+ for(size_t i=0;i<events.size();++i){auto& e=events[i];double at=(samplePos(e)+.5*double(e.endMs-e.startMs)*rate/(1000*e.speed))/step-.5;
+  at=std::clamp(at,0.,double(blocks-1));size_t lo=size_t(at),hi=std::min(lo+1,blocks-1);double f=at-lo;
+  double gain=scales[lo][group[i]]*(1-f)+scales[hi][group[i]]*f;e.gain=float(std::min(1.,e.gain*gain));renderEvent(mixed,*sources.at(e.id),e);
+ }
+ std::stable_sort(events.begin(),events.end(),[](auto& a,auto& b){return a.timeMs<b.timeMs;});
+ double energy=0,error=0;for(size_t k=0;k<target.size();++k){energy+=double(target[k])*target[k];double d=target[k]-mixed[k];error+=d*d;}
+ result.fit=energy>0?std::clamp(1-error/energy,0.,1.):1.;
+}
+
 Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity){
  Result out;size_t n=size_t(rate)*frameMs/1000;if(!n||bank.empty())return out;
  overlapMs=std::clamp(overlapMs,0,frameMs/2);// Stagger smaller groups: no single 48 ms clock for all voices.
@@ -168,6 +262,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
  std::map<int,std::shared_ptr<const std::vector<float>>> sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
  std::fill(mixed.begin(),mixed.end(),0.f);
  for(auto& ev:out.events){size_t j=std::min(ratios.size()-1,size_t(ev.timeMs+int((ev.endMs-ev.startMs)/(2*ev.speed)))*rate/1000/block);ev.gain=std::min(1.f,ev.gain*ratios[j]);renderEvent(mixed,*sources.at(ev.id),ev);}
+ polish(out,a,sources,mixed);
  normalizeMix(out,mixed);return out;
 }
 void normalizeMix(Result& result,const std::vector<float>& mix){
