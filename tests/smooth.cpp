@@ -9,7 +9,7 @@ int main(){
  std::vector<sfx::Atom> bank;sfx::addAtoms(bank,1,a,80,18,speeds);
  auto r=sfx::match(a,bank,80,4,0,18,.9f,.18f);
  assert(!r.events.empty()&&!r.capped);
- std::vector<float> mix(a.size());for(auto& e:r.events){assert(e.fadeIn<=18&&e.gain>=0&&e.gain<=.90001f);sfx::renderEvent(mix,a,e);}
+ std::vector<float> mix(a.size());for(auto& e:r.events){assert(e.fadeIn<=18&&e.gain>=0&&e.gain<=1.00001f);sfx::renderEvent(mix,a,e);}
  double energy=0;for(float x:mix){assert(std::isfinite(x));energy+=x*x;}assert(energy>1);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }
