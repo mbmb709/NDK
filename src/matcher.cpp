@@ -5,6 +5,7 @@
 #include <numbers>
 #include <limits>
 #include <stdexcept>
+#include <map>
 namespace sfx {
 using Raw=std::array<float,fftSize/2>;
 using Frames=std::array<Raw,slices>;
@@ -94,39 +95,54 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   using Pair=std::pair<float,size_t>;std::vector<Pair> shortlist;shortlist.reserve(bank.size());
   for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(sr,b.spec)/std::sqrt(b.norm);
    if(q>0)shortlist.emplace_back(q,i);}
-  size_t keep=std::min<size_t>(112,shortlist.size());
+  size_t keep=std::min<size_t>(64,shortlist.size());
   if(keep<shortlist.size())std::nth_element(shortlist.begin(),shortlist.begin()+keep,shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});
   shortlist.resize(keep);
-  // Add independent treble candidates, rather than letting bass occupy the entire shortlist.
-  std::vector<Pair> bright;bright.reserve(bank.size());
-  const int cutoff=int((bands-1)*std::log1p((1800.f*fftSize/rate)/3.f)/std::log1p((fftSize/2-1)/3.f));
-  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float d=0,norm=0;for(int s=0;s<slices;++s)for(int k=cutoff;k<bands;++k){auto z=s*bands+k;d+=sr[z]*b.spec[z];norm+=b.spec[z]*b.spec[z];}if(d>0&&norm>1e-14f)bright.emplace_back(d/std::sqrt(norm),i);}
-  size_t bk=std::min<size_t>(48,bright.size());if(bk<bright.size())std::nth_element(bright.begin(),bright.begin()+bk,bright.end(),[](auto& x,auto& y){return x.first>y.first;});
-  for(size_t j=0;j<bk;++j)if(std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==bright[j].second;}))shortlist.push_back(bright[j]);
+  // Give quiet but audible frequency regions their own candidate quota.
+  auto binFor=[](float hz){return std::clamp(int((bands-1)*std::log1p((hz*fftSize/rate)/3.f)/std::log1p((fftSize/2-1)/3.f)),0,bands-1);};
+  std::array<int,5> edges{0,binFor(150),binFor(500),binFor(2000),bands};
+  Spectrum weights{},targetMag{},spectralResidual{};
+  float totalMag=0;for(size_t z=0;z<sr.size();++z)totalMag+=std::max(0.f,sr[z]);
+  for(int band=0;band<4;++band){
+   float energy=0;for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k)energy+=sr[s*bands+k];
+   float weight=1.f/std::sqrt(std::max({energy,totalMag*.025f,1e-12f}));
+   for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;weights[z]=weight;targetMag[z]=std::sqrt(std::max(0.f,sr[z]))*weight;}
+   if(energy<totalMag*.002f)continue;
+   std::vector<Pair> region;region.reserve(bank.size());
+   for(size_t i=0;i<bank.size();++i){auto& x=bank[i];float d=0,norm=0;
+    for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;d+=sr[z]*x.spec[z];norm+=x.spec[z]*x.spec[z];}
+    if(d>0&&norm>1e-14f)region.emplace_back(d/std::sqrt(norm),i);
+   }
+   size_t keepRegion=std::min<size_t>(32,region.size());if(keepRegion<region.size())std::nth_element(region.begin(),region.begin()+keepRegion,region.end(),[](auto& x,auto& y){return x.first>y.first;});
+   for(size_t j=0;j<keepRegion;++j)if(std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==region[j].second;}))shortlist.push_back(region[j]);
+  }
+  spectralResidual=targetMag;
+  float specEnergy=std::max(dot(targetMag,targetMag),1e-8f);
   std::vector<size_t> chosen;std::vector<float> gains;std::vector<int> starts;
-  struct Candidate{size_t index;int start;std::vector<float> pcm;float norm;};std::vector<Candidate> candidates;
+  struct Candidate{size_t index;int start;std::vector<float> pcm;float norm;Spectrum mag;float magNorm;};std::vector<Candidate> candidates;
   for(auto [unused,i]:shortlist){auto& b=bank[i];int duration=int(b.source->size()*1000/rate);int bestStart=b.startMs;float best=-1;std::vector<float> bestPcm;
    for(int shift=-3;shift<=3;++shift){int start=b.startMs+shift;if(start<0||start+b.endMs-b.startMs>duration)continue;auto pcm=grain(*b.source,start,frameMs,b.speed,overlapMs);emphasize(pcm);float d=0,norm=0;for(size_t k=0;k<len;k+=2){d+=remain[k]*pcm[k];norm+=pcm[k]*pcm[k];}float score=d>0?d*d/std::max(norm,1e-8f):0;if(score>best){best=score;bestStart=start;bestPcm=std::move(pcm);}}
-   if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f)candidates.push_back({i,bestStart,std::move(bestPcm),norm});
+   if(bestPcm.empty())continue;float norm=0;for(size_t k=0;k<len;++k)norm+=bestPcm[k]*bestPcm[k];if(norm>1e-7f){Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,b.spec[z]))*weights[z];float mn=dot(mag,mag);candidates.push_back({i,bestStart,std::move(bestPcm),norm,mag,mn});}
   }
   float frameEnergy=0;for(size_t k=0;k<len;++k)frameEnergy+=remain[k]*remain[k];
+  const float waveWeight=.30f/std::max(frameEnergy,1e-8f),specWeight=.70f/specEnergy;
   std::vector<size_t> used;
   for(int j=0;j<layers;++j){
    size_t best=candidates.size();float bestGain=0,bestScore=0;
    for(size_t ci=0;ci<candidates.size();++ci){
     if(std::find(used.begin(),used.end(),ci)!=used.end())continue;auto& c=candidates[ci];auto& b=bank[c.index];
     float d=0;for(size_t k=0;k<len;++k)d+=remain[k]*c.pcm[k];
-    if(d<=0)continue;float g=std::clamp(d/c.norm,0.f,1.f);float q=2*g*d-g*g*c.norm;
+    float combined=waveWeight*d+specWeight*dot(spectralResidual,c.mag);float norm=waveWeight*c.norm+specWeight*c.magNorm;if(combined<=0||norm<=0)continue;float g=std::clamp(combined/norm,0.f,1.f);float q=2*g*combined-g*g*norm;
     for(auto k:previous){auto& old=bank[k];if(old.id==b.id&&old.pitch==b.pitch&&std::abs(c.start-old.startMs-int(hop*1000/rate*b.speed))<=frameMs/2){q*=1+continuity;break;}}
     if(q>bestScore){bestScore=q;bestGain=g;best=ci;}
    }
-   if(best==candidates.size()||bestScore<frameEnergy*.0004f||bestGain<.012f)break;
+   if(best==candidates.size()||bestScore<.0004f||bestGain<.012f)break;
    auto& c=candidates[best];used.push_back(best);chosen.push_back(c.index);gains.push_back(bestGain);starts.push_back(c.start);
-   for(size_t k=0;k<len;++k)remain[k]-=bestGain*c.pcm[k];
+   for(size_t k=0;k<len;++k)remain[k]-=bestGain*c.pcm[k];for(size_t z=0;z<spectralResidual.size();++z)spectralResidual[z]-=bestGain*c.mag[z];
    for(int pass=0;pass<2;++pass)for(size_t u=0;u<used.size();++u){
     auto& x=candidates[used[u]];float d=0;for(size_t k=0;k<len;++k)d+=remain[k]*x.pcm[k];
-    float old=gains[u],next=std::clamp(old+d/x.norm,0.f,1.f);gains[u]=next;
-    for(size_t k=0;k<len;++k)remain[k]-=(next-old)*x.pcm[k];
+    float combined=waveWeight*d+specWeight*dot(spectralResidual,x.mag);float norm=waveWeight*x.norm+specWeight*x.magNorm;float old=gains[u],next=std::clamp(old+combined/std::max(norm,1e-8f),0.f,1.f);gains[u]=next;
+    for(size_t k=0;k<len;++k)remain[k]-=(next-old)*x.pcm[k];for(size_t z=0;z<spectralResidual.size();++z)spectralResidual[z]-=(next-old)*x.mag[z];
    }
   }
   for(size_t j=0;j<chosen.size();++j){
@@ -139,7 +155,14 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   }
   previous=std::move(chosen);error+=wdot(wave(remain,0,n),wave(remain,0,n));
  }
- double e=0,d=0;for(size_t k=0;k<a.size();++k){e+=double(a[k])*a[k];double delta=a[k]-mixed[k];d+=delta*delta;}out.fit=e>0?std::clamp(1-d/e,0.,1.):1.;normalizeMix(out,mixed);return out;
+ double e=0,d=0;for(size_t k=0;k<a.size();++k){e+=double(a[k])*a[k];double delta=a[k]-mixed[k];d+=delta*delta;}out.fit=e>0?std::clamp(1-d/e,0.,1.):1.;// Match the slow loudness envelope rather than leaving regular grain-level volume holes.
+ const size_t block=rate/20;std::vector<float> ratios((a.size()+block-1)/block,1.f);
+ for(size_t j=0;j<ratios.size();++j){size_t lo=j*block,hi=std::min(a.size(),lo+block);double x=0,y=0;for(size_t k=lo;k<hi;++k){x+=double(a[k])*a[k];y+=double(mixed[k])*mixed[k];}ratios[j]=std::clamp(float(std::sqrt((x+1e-6)/(y+1e-6))),.65f,1.35f);}
+ auto raw=ratios;for(size_t j=0;j<ratios.size();++j){float s=0,w=0;for(int off=-2;off<=2;++off){auto k=std::clamp<long long>(static_cast<long long>(j)+off,0,static_cast<long long>(raw.size())-1);float g=3-std::abs(off);s+=g*raw[k];w+=g;}ratios[j]=s/w;}
+ std::map<int,std::shared_ptr<const std::vector<float>>> sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
+ std::fill(mixed.begin(),mixed.end(),0.f);
+ for(auto& ev:out.events){size_t j=std::min(ratios.size()-1,size_t(ev.timeMs)*rate/1000/block);ev.gain=std::min(1.f,ev.gain*ratios[j]);renderEvent(mixed,*sources.at(ev.id),ev);}
+ normalizeMix(out,mixed);return out;
 }
 void normalizeMix(Result& result,const std::vector<float>& mix){
  float peak=0;for(float x:mix)peak=std::max(peak,std::abs(x));

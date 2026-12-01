@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.7",
+  "version": "v0.1.8",
   "developer": "SFX Lab",
   "description": "Automatic full-length audio reconstruction using native Geometry Dash SFX triggers."
 }
