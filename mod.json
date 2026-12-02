@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.27",
+  "version": "v0.1.28",
   "developer": "SFX Lab",
-  "description": "Experimental ChatGPT plan OAuth token paste and locally validated iterative numeric DSP optimization. No browser-session credential support."
+  "description": "Experimental official browser OAuth sign-in, PKCE and signed identity validation for eligible ChatGPT plan usage. Numeric DSP optimization only."
 }

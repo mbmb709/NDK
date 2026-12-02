@@ -1,3 +1,23 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#include <poll.h>
+#endif
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/rsa.h>
+#include <ctime>
+#include <fstream>
+#include <filesystem>
+#include <map>
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/binding/SFXTriggerGameObject.hpp>
@@ -103,7 +123,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.27\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.28\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -135,46 +155,8 @@ std::map<int,fs::path> scan(fs::path const& path){std::map<int,fs::path> out;std
 // authentication headers, or service error bodies. No backend-api requests.
 std::string aiToken,aiModel;
 int aiGeneration=0;
-std::string jwtPayload(std::string const& token){
- auto start=token.find('.');if(start==std::string::npos)return {};
- auto end=token.find('.',start+1);if(end==std::string::npos)return {};
- std::string out;unsigned bits=0;int n=0;
- for(size_t i=start+1;i<end;++i){char c=token[i];int v=c>='A'&&c<='Z'?c-'A':c>='a'&&c<='z'?c-'a'+26:c>='0'&&c<='9'?c-'0'+52:c=='-'?62:c=='_'?63:-1;if(v<0)return {};bits=(bits<<6)|unsigned(v);n+=6;if(n>=8){n-=8;out.push_back(char((bits>>n)&255));}}
- return out;
-}
-bool authorizedToken(std::string const& token){
- if(token.size()<20||token.size()>16000||token.find_first_of(" \r\n\t")!=std::string::npos)return false;
- auto payload=matjson::parse(jwtPayload(token));if(payload.isErr())return false;
- auto j=payload.unwrap();
- auto scope=j["scope"].asString().unwrapOr("");
- auto issuer=j["iss"].asString().unwrapOr("");
- auto audience=j["aud"].asString().unwrapOr("");
- return issuer=="https://auth.openai.com"&&audience=="https://api.openai.com/v1"&&(" "+scope+" ").find(" chatgpt.tokens.use.direct ")!=std::string::npos;
-}
-void configureAI(){
- if(busy){notice("Wait until the current import finishes.");return;}
- if(!aiToken.empty()){
-  createQuickPopup("ChatGPT AI","Disconnect the current ChatGPT OAuth token?","Cancel","Disconnect",[](auto*,bool ok){if(ok){++aiGeneration;aiToken.clear();aiModel.clear();notice("ChatGPT disconnected.");}});return;
- }
- createQuickPopup("ChatGPT AI","Copy a NEW Sign in with ChatGPT OAuth access token authorized for chatgpt.tokens.use.direct to your clipboard. Browser session tokens do not qualify. Only numeric audio diagnostics will be sent to api.openai.com. Up to 3 requests per import. Token stays in RAM.","Cancel","Paste token",[](auto*,bool ok){
-  if(!ok)return;
-  auto token=utils::clipboard::read();if(token.starts_with("Bearer "))token.erase(0,7);
-  while(!token.empty()&&(token.back()=='\r'||token.back()=='\n'||token.back()==' '))token.pop_back();
-  if(!authorizedToken(token)){notice("Not an authorized ChatGPT plan OAuth token. Use the official Sign in with ChatGPT flow.");return;}
-  auto generation=++aiGeneration;
-  auto req=utils::web::WebRequest();req.header("Authorization","Bearer "+token).followRedirects(false);
-  async::spawn(req.get("https://api.openai.com/v1/models"),[token=std::move(token),generation](utils::web::WebResponse resp) mutable{
-   if(generation!=aiGeneration)return;
-   if(resp.code()!=200){notice(fmt::format("ChatGPT connection failed (HTTP {}). Check token authorization/expiry.",resp.code()));return;}
-   auto parsed=resp.json();if(parsed.isErr()){notice("Invalid model catalog.");return;}
-   auto data=parsed.unwrap();auto list=data["models"].asArray();if(list.isErr()){notice("No authorized ChatGPT model catalog.");return;}
-   std::string chosen;
-   for(auto& item:list.unwrap()){auto slug=item["slug"].asString().unwrapOr("");auto visible=item["visibility"].asString().unwrapOr("");if(visible=="list"&&slug.starts_with("gpt-")&&!slug.contains("codex")){chosen=slug;break;}}
-   if(chosen.empty()){notice("No compatible model available for this ChatGPT plan.");return;}
-   aiToken=std::move(token);aiModel=chosen;notice("ChatGPT connected. AI optimization enabled for ordinary imports.");
-  });
- });
-}
+#include "chatgpt_auth.inc"
+
 std::string readSSE(std::string const& body){
  std::istringstream lines(body);std::string line,out;bool completed=false;
  while(std::getline(lines,line)){if(!line.starts_with("data: "))continue;auto j=matjson::parse(line.substr(6));if(j.isErr())continue;auto e=j.unwrap();auto type=e["type"].asString().unwrapOr("");
@@ -218,7 +200,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
     struct Fields { unsigned long long serial=0; };
     bool init(LevelEditorLayer* layer){if(!EditorUI::init(layer))return false;m_fields->serial=++editorSerial;
         auto menu=CCMenu::create();menu->setID("sfx-rebuilder-menu"_spr);auto size=CCDirector::sharedDirector()->getWinSize();menu->setPosition({size.width-54.f,size.height-45.f});
-        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);button->setPosition({0,0});auto exportSprite=ButtonSprite::create("SFX Debug");exportSprite->setScale(.48f);auto exportButton=CCMenuItemSpriteExtra::create(exportSprite,this,menu_selector(SFXRebuilderUI::onExport));exportButton->setPosition({0,-24});menu->addChild(exportButton);auto aiSprite=ButtonSprite::create("AI Token");aiSprite->setScale(.48f);auto aiButton=CCMenuItemSpriteExtra::create(aiSprite,this,menu_selector(SFXRebuilderUI::onAI));aiButton->setPosition({0,-48});menu->addChild(aiButton);addChild(menu,100);return true;}
+        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);button->setPosition({0,0});auto exportSprite=ButtonSprite::create("SFX Debug");exportSprite->setScale(.48f);auto exportButton=CCMenuItemSpriteExtra::create(exportSprite,this,menu_selector(SFXRebuilderUI::onExport));exportButton->setPosition({0,-24});menu->addChild(exportButton);auto aiSprite=ButtonSprite::create("Connect ChatGPT");aiSprite->setScale(.48f);auto aiButton=CCMenuItemSpriteExtra::create(aiSprite,this,menu_selector(SFXRebuilderUI::onAI));aiButton->setPosition({0,-48});menu->addChild(aiButton);addChild(menu,100);return true;}
     void onAI(CCObject*){configureAI();}
     void onExport(CCObject*){
         auto dir=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
