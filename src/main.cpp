@@ -94,7 +94,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.19\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.20\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -106,6 +106,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Multiscale spectral similarity: {:.2f}%\n20 ms RMS envelope similarity: {:.2f}%\nPeak with simulated trigger timing jitter: {:.3f}\n",100*q.multiscale,100*q.envelope,q.stressPeak);
  report+=fmt::format("Spectral flatness (energy-weighted, 50 ms windows; lower is more tonal):\n300-3000 Hz: original {:.4f} | reconstructed {:.4f}\n2000-8000 Hz: original {:.4f} | reconstructed {:.4f}\nSimultaneous SFX: mean {:.1f} | max {}\nSelected texture correction strength: {:.2f}\n",q.targetFlatness[0],q.actualFlatness[0],q.targetFlatness[1],q.actualFlatness[1],q.averageVoices,q.peakVoices,q.textureCorrection);
  report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX only: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
+ report+=fmt::format("Adaptive fragments: 72 / 160 ms, 96 ms fallback\nMean duration: {:.1f} ms | long: {} | short: {}\n",q.meanDurationMs,q.longEvents,q.shortEvents);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -143,7 +144,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
-                    std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds);}}
+                    std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds,7);sfx::addAtoms(bank,id,audio,72,24,speeds,7);sfx::addAtoms(bank,id,audio,160,48,speeds,8);}}
                     if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
                     auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);

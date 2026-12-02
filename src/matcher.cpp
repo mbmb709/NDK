@@ -89,20 +89,23 @@ static std::vector<float> grain(const std::vector<float>& a,int startMs,int dura
  for(size_t j=0;j<n;++j)out[j]=sample(a,start+j*speed)*envelope(j,n,fade);
  return out;
 }
-void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int frameMs,int overlapMs,const Speeds& speeds){
- if(a.empty()||frameMs<=0)return;int duration=int(a.size()*1000/rate);int fade=std::clamp(overlapMs,0,frameMs/2);auto source=std::make_shared<const std::vector<float>>(a);
+void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int frameMs,int overlapMs,const Speeds& speeds,int maxStarts){
+ if(a.empty()||frameMs<=0)return;int duration=int(a.size()*1000/rate);int fade=std::clamp(overlapMs,0,frameMs/2);
+ // Multiple durations share one decoded source rather than copying the library.
+ auto source=(!bank.empty()&&bank.back().id==id)?bank.back().source:std::make_shared<const std::vector<float>>(a);
+ maxStarts=std::max(2,maxStarts);
  for(int pi=0;pi<13;++pi){
   float speed=speeds[pi];if(!std::isfinite(speed)||speed<.25f||speed>4.f)continue;
   int sourceMs=std::max(1,int(std::lround(frameMs*speed)));if(duration<sourceMs)continue;
   int hop=std::max(4,frameMs/3);int available=duration-sourceMs;
-  int step=std::max(hop,(available+19)/20);
+  int step=std::max(hop,(available+maxStarts-2)/(maxStarts-1));
   for(int start=0;start<=available;start+=step){
    auto pcm=grain(a,start,frameMs,speed,fade);
    auto raw=frames(pcm,0,pcm.size());auto tex=texture(raw[0]);auto spec=transform(raw,0);float norm=dot(spec,spec);auto w=wave(pcm,0,pcm.size());float wn=wdot(w,w);
    if(norm<1e-12f||wn<1e-8f)continue;
    if(bank.size()>=90000)throw std::runtime_error("SFX index exceeds the device memory safety limit. Use a smaller local library.");
    Spectrum magnitude{};for(size_t z=0;z<spec.size();++z)magnitude[z]=std::sqrt(std::max(0.f,spec[z]));float magnitudeNorm=std::sqrt(std::max(dot(magnitude,magnitude),1e-12f));
-   bank.push_back({id,start,start+sourceMs,2*pi-12,magnitude,magnitudeNorm,speed,tex.flatness,tex.share,source});
+   bank.push_back({id,start,start+sourceMs,2*pi-12,magnitude,magnitudeNorm,speed,tex.flatness,tex.share,source,frameMs,fade});
   }
  }
 }
@@ -414,7 +417,7 @@ static void refineTexture(Result& result,const Samples& target,const SourceMap& 
  renderVariant(result,sources,mix,0);
 }
 
-static double localMixLoss(const Raw& wanted,const Texture& wantedTexture,const Samples& generated,size_t len){
+static double localMixLoss(const Raw& wanted,const Texture& wantedTexture,const Samples& generated,size_t len,const Samples* original=nullptr,size_t offset=0){
  auto actual=fft(generated,0,len);auto actualTexture=texture(actual);
  double aa=0,bb=0,ab=0,energy=0,actualEnergy=0,err=0;
  for(int k=1;k<fftSize/2;++k){
@@ -427,18 +430,48 @@ static double localMixLoss(const Raw& wanted,const Texture& wantedTexture,const 
  double loss=.55*err/std::max(aa,1e-12)+.45*(1-std::clamp(ab/std::sqrt(std::max(aa*bb,1e-24)),0.,1.));
  for(int b=0;b<2;++b){double d=actualTexture.flatness[b]-wantedTexture.flatness[b];loss+=(d>0?2.8:.35)*d*d*std::sqrt(wantedTexture.share[b]);}
  double rms=std::sqrt(actualEnergy/energy)-1;
- return loss+.6*rms*rms;
+ double phaseError=0,phaseEnergy=0;
+ if(original){constexpr size_t block=rate/1000;for(size_t i=0;i<len;i+=block){
+  double a=0,b=0;size_t end=std::min(len,i+block);for(size_t j=i;j<end;++j){a+=(*original)[offset+j];b+=generated[j];}
+  phaseError+=(a-b)*(a-b);phaseEnergy+=a*a;
+ }}
+ return loss+.6*rms*rms+(original?.15*phaseError/std::max(phaseEnergy,1e-8):0.);
 }
-Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frameMs,int layers,int budget,int overlapMs,float headroom,float continuity,const Tuning& tuning){
- Result out;size_t n=size_t(rate)*frameMs/1000;if(!n||bank.empty())return out;
- overlapMs=std::clamp(overlapMs,0,frameMs/2);// Stagger smaller groups: no single 48 ms clock for all voices.
- const size_t baseHop=std::max<size_t>(1,(n-size_t(rate)*overlapMs/1000)/2);
+// Inspect the actual source dynamics before deciding how much audio to cover.
+// Short windows retain percussive changes; long windows avoid restarting tonal effects.
+static int chooseFrame(const Samples& audio,size_t p,int fallback,bool shortAvailable,bool longAvailable){
+ if(!longAvailable)return fallback;
+ constexpr size_t step=rate/50;std::array<double,8> rms{},diff{};
+ for(size_t j=0;j<rms.size();++j){size_t lo=p+j*step,hi=std::min(audio.size(),lo+step);if(lo>=hi)continue;
+  double e=0,d=0;for(size_t k=lo;k<hi;++k){double x=audio[k];e+=x*x;if(k>0){double v=x-audio[k-1];d+=v*v;}}
+  rms[j]=std::sqrt(e/(hi-lo));diff[j]=std::sqrt(d/(hi-lo));
+ }
+ double maxR=*std::max_element(rms.begin(),rms.end()),maxD=*std::max_element(diff.begin(),diff.end());
+ bool transient=false;
+ if(maxR>1e-5)for(size_t j=1;j<rms.size();++j){
+  if(rms[j]>.30*maxR&&rms[j]>1.65*rms[j-1]+.04*maxR)transient=true;
+  if(maxD>1e-5&&diff[j]>.30*maxD&&diff[j]>1.75*diff[j-1]+.05*maxD)transient=true;
+ }
+ if(transient)return shortAvailable?72:fallback;
+ return 160;
+}
+Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int defaultFrameMs,int layers,int budget,int defaultOverlapMs,float headroom,float continuity,const Tuning& tuning){
+ Result out;if(defaultFrameMs<=0||bank.empty()||a.empty())return out;
+ bool longAvailable=tuning.adaptiveFrames&&std::any_of(bank.begin(),bank.end(),[](auto& x){return x.frameMs==160;});
+ bool shortAvailable=tuning.adaptiveFrames&&std::any_of(bank.begin(),bank.end(),[](auto& x){return x.frameMs==72;});
+ bool adaptive=longAvailable;
+ defaultOverlapMs=std::clamp(defaultOverlapMs,0,defaultFrameMs/2);
+ // In the long-grain mode use a wider step to reduce unnecessary restarts and simultaneous voices.
  const std::array<int,11> jitter{0,3,-4,2,-1,5,-3,1,-2,4,-5};
  // Maintain the actual low-rate overlap residual rather than fitting each frame in isolation.
  std::vector<float> mixed(a.size(),0.f);
  double total=0,error=0;struct Previous{size_t atom;int start;};std::vector<Previous> previous;size_t previousPos=0;
  size_t p=0,frameIndex=0;
  for(;p<a.size();){
+  int frameMs=chooseFrame(a,p,defaultFrameMs,shortAvailable,longAvailable);
+  int overlapMs=frameMs==160&&adaptive?48:frameMs==72&&adaptive?24:defaultOverlapMs;
+  size_t n=size_t(rate)*frameMs/1000;
+  size_t baseHop=adaptive?size_t(rate)*(frameMs==160?64:frameMs==72?28:40)/1000:std::max<size_t>(1,(n-size_t(rate)*overlapMs/1000)/2);
   const size_t hop=std::max<size_t>(rate/100,int(baseHop)+jitter[frameIndex++%jitter.size()]*rate/1000);
   struct Advance { size_t& p;size_t hop;~Advance(){p+=hop;} } advance{p,hop};
   size_t len=std::min(n,a.size()-p);std::vector<float> remain(n,0.f);for(size_t k=0;k<len;++k)remain[k]=a[p+k]-mixed[p+k];auto sr=spectrum(remain,0,n);auto originalFrames=frames(a,p,len);auto originalSpec=transform(originalFrames,0);auto targetTexture=texture(originalFrames[0]);emphasize(remain);auto wr=wave(remain,0,n);
@@ -447,13 +480,13 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   // Shortlist plausible timbres once, then optimize actual wave correlation and spectrum jointly.
   using Pair=std::pair<float,size_t>;std::vector<Pair> shortlist;shortlist.reserve(bank.size());
   Spectrum residualMagnitude{};for(size_t z=0;z<sr.size();++z)residualMagnitude[z]=std::sqrt(std::max(0.f,sr[z]));
-  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];float q=dot(residualMagnitude,b.magnitude)/b.magnitudeNorm;
+  for(size_t i=0;i<bank.size();++i){auto& b=bank[i];if(adaptive&&b.frameMs!=frameMs)continue;float q=dot(residualMagnitude,b.magnitude)/b.magnitudeNorm;
    if(tuning.cleanTexture){float rough=excessTexture(Texture{b.flatness,b.textureShare},targetTexture);q/=1+1.6f*rough+.012f*std::max(0,std::abs(b.pitch)-4);}
    if(q>0)shortlist.emplace_back(q,i);}
   size_t keep=std::min<size_t>(80,shortlist.size());
   if(keep<shortlist.size())std::nth_element(shortlist.begin(),shortlist.begin()+keep,shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});
   shortlist.resize(keep);
-  for(auto& prev:previous)if(std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==prev.atom;}))shortlist.emplace_back(0.f,prev.atom);
+  for(auto& prev:previous)if((!adaptive||bank[prev.atom].frameMs==frameMs)&&std::none_of(shortlist.begin(),shortlist.end(),[&](auto& x){return x.second==prev.atom;}))shortlist.emplace_back(0.f,prev.atom);
   // Give quiet but audible frequency regions their own candidate quota.
   auto binFor=[](float hz){return std::clamp(int((bands-1)*std::log1p((hz*fftSize/rate)/3.f)/std::log1p((fftSize/2-1)/3.f)),0,bands-1);};
   std::array<int,5> edges{0,binFor(150),binFor(500),binFor(2000),bands};
@@ -474,7 +507,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    }
    if(energy<totalMag*.002f)continue;
    std::vector<Pair> region;region.reserve(bank.size());
-   for(size_t i=0;i<bank.size();++i){auto& x=bank[i];float d=0,norm=0;
+   for(size_t i=0;i<bank.size();++i){auto& x=bank[i];if(adaptive&&x.frameMs!=frameMs)continue;float d=0,norm=0;
     for(int s=0;s<slices;++s)for(int k=edges[band];k<edges[band+1];++k){auto z=s*bands+k;d+=residualMagnitude[z]*x.magnitude[z];norm+=x.magnitude[z]*x.magnitude[z];}
     if(d>0&&norm>1e-14f){float q=d/std::sqrt(norm+.12f*x.magnitudeNorm*x.magnitudeNorm);
      if(tuning.cleanTexture)q/=1+1.4f*excessTexture(Texture{x.flatness,x.textureShare},targetTexture)+.012f*std::max(0,std::abs(x.pitch)-4);
@@ -494,7 +527,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
     float score=d>0?d*d/std::max(norm,1e-8f):0;score*=continuityBonus;
     if(score>best){best=score;bestStart=start;bestPcm=std::move(pcm);}
    };
-   for(int shift=-3;shift<=3;++shift)evaluateStart(b.startMs+shift,1.f);
+   for(int shift=-(adaptive?5:3);shift<=(adaptive?5:3);++shift)evaluateStart(b.startMs+shift,1.f);
    for(auto& prev:previous){auto& old=bank[prev.atom];if(old.id!=b.id||old.pitch!=b.pitch)continue;
     int expected=prev.start+int(std::lround(double(p-previousPos)*1000/rate*b.speed));
     for(int shift=-2;shift<=2;++shift)evaluateStart(expected+shift,1.08f);
@@ -518,7 +551,7 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
   if(tuning.cleanTexture){
    // More layers only for genuinely noisy/complex transients; keep tonal passages sparse.
    float noise=std::max(targetTexture.flatness[0],targetTexture.flatness[1]);
-   layerLimit=std::min(layers,noise>.30f?7:6);
+   layerLimit=std::min(layers,adaptive?(frameMs==160?5:6):(noise>.30f?7:6));
   }
   for(int j=0;j<layerLimit;++j){
    size_t best=candidates.size();float bestGain=0,bestScore=0;
@@ -535,15 +568,15 @@ Result match(const std::vector<float>& a,const std::vector<Atom>& bank,int frame
    if(tuning.trueMix&&!ranked.empty()){
     size_t count=std::min<size_t>(6,ranked.size());
     std::partial_sort(ranked.begin(),ranked.begin()+count,ranked.end(),[](auto& x,auto& y){return x.score>y.score;});
-    double before=localMixLoss(originalFrames[0],targetTexture,actualFrame,len);
+    double before=localMixLoss(originalFrames[0],targetTexture,actualFrame,len,adaptive?&a:nullptr,p);
     double bestLoss=before;
     size_t selected=candidates.size();float selectedGain=0;
     for(size_t ri=0;ri<count;++ri){auto r=ranked[ri];auto& c=candidates[r.index];auto& b=bank[c.index];
      auto raw=grain(*b.source,c.start,frameMs,b.speed,overlapMs);
-     for(float multiplier:{.65f,1.f,1.35f}){
+     for(float multiplier:{.50f,.80f,1.f,1.25f,1.50f}){
       float g=std::clamp(r.gain*multiplier,0.f,1.f);if(g<.012f)continue;
       trialFrame=actualFrame;for(size_t k=0;k<len;++k)trialFrame[k]+=g*raw[k];
-      double loss=localMixLoss(originalFrames[0],targetTexture,trialFrame,len)+.008*c.roughness*g*g;
+      double loss=localMixLoss(originalFrames[0],targetTexture,trialFrame,len,adaptive?&a:nullptr,p)+.008*c.roughness*g*g;
       // Do not add a fragment that worsens the measured current mix.
       if(loss<bestLoss){bestLoss=loss;selected=r.index;selectedGain=g;}
      }
@@ -598,10 +631,10 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  Tuning tuning;auto shares=targetShares(audio);
  for(int i=0;i<4;++i)tuning.priority[i]=std::clamp(std::sqrt(shares[i]/.25),.65,1.65);
  tuning.waveformWeight=.48;
- tuning.cleanTexture=true;tuning.trueMix=true;
+ tuning.cleanTexture=true;tuning.trueMix=true;tuning.adaptiveFrames=true;
  tuning.bassPower=1.+.18*std::clamp(shares[0]/.45,0.,1.); // adapt the experimentally derived correction to the track
  // Reconstruct exactly once, retaining the per-track calibration and internal polishing.
- result=match(audio,bank,frameMs,7,0,overlapMs,.96f,.25f,tuning);
+ result=match(audio,bank,frameMs,7,0,overlapMs,.96f,.36f,tuning);
  std::vector<float> rendered(audio.size(),0.f);
  for(auto& e:result.events)renderEvent(rendered,*sources.at(e.id),e);
  result.quality=compareAudio(audio,rendered);
@@ -610,6 +643,8 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  for(auto& e:result.events){size_t p=samplePos(e),end=std::min(audio.size(),p+size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed))));if(p>=end)continue;boundaries.emplace_back(p,1);boundaries.emplace_back(end,-1);voiceTime+=end-p;}
  std::sort(boundaries.begin(),boundaries.end());int active=0;for(auto [pos,delta]:boundaries){active+=delta;result.quality.peakVoices=std::max(result.quality.peakVoices,active);}
  result.quality.averageVoices=voiceTime/audio.size();
+ for(auto& ev:result.events){double duration=double(ev.endMs-ev.startMs)/ev.speed;result.quality.meanDurationMs+=duration;if(duration>=140)++result.quality.longEvents;if(duration<=80)++result.quality.shortEvents;}
+ if(!result.events.empty())result.quality.meanDurationMs/=result.events.size();
  result.quality.rmsErrorDb=20*std::log10(std::max(result.quality.actualRms,1e-12)/std::max(result.quality.targetRms,1e-12));
  result.fit=result.quality.score;
  result.attempts=1;

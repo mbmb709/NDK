@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.19",
+  "version": "v0.1.20",
   "developer": "SFX Lab",
-  "description": "Native SFX reconstruction with actual mixed-waveform spectral selection, continuity-aware fitting and automatic RMS recovery."
+  "description": "Adaptive long and short native SFX grains, phase-aware selection and automatic loudness matching."
 }

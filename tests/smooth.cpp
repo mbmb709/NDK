@@ -33,5 +33,10 @@ int main(){
  assert(std::isfinite(single.quality.rmsErrorDb));
  // The new true-mix path must retain useful audible energy and bound native volumes.
  assert(single.quality.actualRms>0.01);
+ // Long tonal sections use long native fragments; a transient permits short grains.
+ std::vector<sfx::Atom> adaptive;for(int id=1;id<=2;++id){auto& src=id==1?bass:treble;sfx::addAtoms(adaptive,id,src,96,48,speeds,5);sfx::addAtoms(adaptive,id,src,72,24,speeds,5);sfx::addAtoms(adaptive,id,src,160,48,speeds,5);}
+ auto longer=sfx::autoMatch(target,adaptive,96,48);
+ assert(longer.accepted&&longer.quality.longEvents>0&&longer.quality.meanDurationMs>100);
+ assert(longer.quality.peakVoices<=28&&longer.quality.actualRms>0.01);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }
