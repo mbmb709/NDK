@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.28",
+  "version": "v0.1.29",
   "developer": "SFX Lab",
-  "description": "Experimental official browser OAuth sign-in, PKCE and signed identity validation for eligible ChatGPT plan usage. Numeric DSP optimization only."
+  "description": "ChatGPT OAuth with local callback recovery and 15-minute sign-in window."
 }

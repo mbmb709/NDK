@@ -73,7 +73,12 @@ void reply(Sock s,bool ok){
 #endif
 }
 struct Attempt {std::string state,nonce,verifier,redirect,client,expectedSubject,host;int gen=0;};
-void finish(std::string const& text){connecting=false;notice(text);}
+// Main-thread-only pending authorization, never written to disk or logs.
+std::optional<Attempt> pending;
+std::chrono::steady_clock::time_point pendingDeadline;
+std::shared_ptr<std::atomic_bool> listenerStop;
+void clearPending(){if(listenerStop)listenerStop->store(true);listenerStop.reset();pending.reset();}
+void finish(std::string const& text){clearPending();connecting=false;notice(text);}
 bool verifyId(std::string const& jwt,J const& keys,Attempt const& a,J& claims){
  auto x=jwt.find('.'),y=x==std::string::npos?x:jwt.find('.',x+1);if(x==std::string::npos||y==std::string::npos||jwt.find('.',y+1)!=std::string::npos)return false;
  auto hd=un64(jwt.substr(0,x)),pl=un64(jwt.substr(x+1,y-x-1)),sig=un64(jwt.substr(y+1));auto h=matjson::parse(std::string(hd.begin(),hd.end())),p=matjson::parse(std::string(pl.begin(),pl.end()));if(h.isErr()||p.isErr())return false;
@@ -133,13 +138,51 @@ void exchange(Attempt a,std::string code){
   });
  });
 }
+// A failed local redirect can be completed using the exact same callback URL
+// in the running process. No session token is requested; the authorization
+// code is single-use, bound to the original PKCE verifier and state.
+bool validCallback(Attempt& a,Fields const& f,std::string& code){
+ auto field=[&](std::string const& k){auto it=f.find(k);return it==f.end()?std::string{}:it->second;};
+ if(field("state")!=a.state||!field("error").empty())return false;
+ auto issued=field("client_id");
+ if(a.client=="dynamic_agent_client"){
+  if(issued.empty()||issued=="dynamic_agent_client")return false;
+  a.client=issued;
+ }else if(!issued.empty()&&issued!=a.client)return false;
+ code=field("code");return !code.empty()&&code.size()<=8192;
+}
+void completePending(Fields const& fields){
+ if(!pending||std::chrono::steady_clock::now()>=pendingDeadline){finish("Authorization expired. Start a new sign-in.");return;}
+ Attempt a=*pending;std::string code;
+ if(!validCallback(a,fields,code)){notice("Invalid callback or authorization not granted. Use the complete address from this sign-in.");return;}
+ clearPending();exchange(a,code);
+}
+void pasteCallback(){
+ if(!pending){notice("No pending browser sign-in. Start a new sign-in first.");return;}
+ auto url=utils::clipboard::read();
+ while(!url.empty()&&(url.back()=='\r'||url.back()=='\n'||url.back()==' '))url.pop_back();
+ auto prefix=pending->redirect+"?";
+ if(url.size()>16384||!url.starts_with(prefix)){notice("Copy the FULL address from the browser's address bar, starting with "+prefix);return;}
+ try{
+  auto fields=parseQuery(url.substr(prefix.size()));
+  utils::clipboard::write("");
+  completePending(fields);
+ }catch(...){notice("Invalid callback address. Copy the full browser URL.");}
+}
+void pendingPopup(){
+ if(!pending){notice("Connecting. Complete sign-in in the browser.");return;}
+ if(std::chrono::steady_clock::now()>=pendingDeadline){finish("Authorization expired. Start again.");return;}
+ createQuickPopup("Finish ChatGPT sign-in","If the browser says it cannot connect to 127.0.0.1, copy the COMPLETE address from the browser address bar. Return here and choose Paste callback. Do not send this URL to anyone. Keep Geometry Dash open.","Cancel sign-in","Paste callback",[](auto*,bool ok){
+  if(ok)pasteCallback();else{++aiGeneration;finish("Sign-in cancelled.");}
+ });
+}
 void begin(bool fresh){
- if(connecting||busy)return;connecting=true;int gen=++aiGeneration;
+ if(connecting||busy)return;connecting=true;int gen=++aiGeneration;clearPending();auto stop=std::make_shared<std::atomic_bool>(false);listenerStop=stop;
  try{
   auto record=readRecord();Attempt a;a.gen=gen;a.host=hostId(record);a.state=random64();a.nonce=random64();a.verifier=random64();
   a.client=fresh?"":get(record,"client");a.expectedSubject=fresh?"":get(record,"subject");
   if(a.client.empty())a.client="dynamic_agent_client";
-  std::thread([a]() mutable {
+  std::thread([a,stop]() mutable {
    try{
 #ifdef _WIN32
     WSADATA ws{};if(WSAStartup(MAKEWORD(2,2),&ws)!=0)throw std::runtime_error("Socket startup failed");struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
@@ -157,26 +200,25 @@ void begin(bool fresh){
     Fields params{{"client_id",a.client},{"ext_agent_host_id",a.host},{"response_type","code"},{"redirect_uri",a.redirect},{"scope",scope},{"resource",resource},{"state",a.state},{"nonce",a.nonce},{"code_challenge_method","S256"},{"code_challenge",b64(digest.data(),digest.size())},{"prompt","consent"}};
     if(a.client=="dynamic_agent_client")params["agent_name_hint"]="SFX Rebuilder";
     auto url=std::string(issuer)+"/api/accounts/authorize?"+form(params);
-    geode::queueInMainThread([url]{utils::web::openLinkInBrowser(url);});
-    auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(5);
-    while(std::chrono::steady_clock::now()<deadline){
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::minutes(15);
+    geode::queueInMainThread([a,url,deadline]{if(a.gen!=aiGeneration)return;pending=a;pendingDeadline=deadline;utils::web::openLinkInBrowser(url);});
+    while(!stop->load()&&std::chrono::steady_clock::now()<deadline){
      if(!readable(listener.s,500))continue;Socket peer;peer.s=accept(listener.s,nullptr,nullptr);if(peer.s==bad)continue;
      std::string req;char buf[2048];for(int i=0;i<8&&req.find("\r\n\r\n")==std::string::npos&&req.size()<16384;++i){if(!readable(peer.s,1000))break;int got=recv(peer.s,buf,sizeof(buf),0);if(got<=0)break;req.append(buf,got);}
      const std::string prefix="GET /auth/callback?";if(!req.starts_with(prefix)){reply(peer.s,false);continue;}auto end=req.find(' ',prefix.size());if(end==std::string::npos){reply(peer.s,false);continue;}
      Fields f;try{f=parseQuery(req.substr(prefix.size(),end-prefix.size()));}catch(...){reply(peer.s,false);continue;}
-     if(f["state"]!=a.state){reply(peer.s,false);continue;}
-     if(!f["error"].empty()){reply(peer.s,false);throw std::runtime_error("Authorization declined.");}
-     auto issued=f["client_id"];if(a.client=="dynamic_agent_client"){if(issued.empty()||issued=="dynamic_agent_client")throw std::runtime_error("Registration did not issue a client ID.");a.client=issued;}else if(!issued.empty()&&issued!=a.client)throw std::runtime_error("Unexpected client ID.");
-     if(f["code"].empty())throw std::runtime_error("Missing authorization code.");
-     reply(peer.s,true);geode::queueInMainThread([a,code=f["code"]]{if(a.gen==aiGeneration)exchange(a,code);});return;
+     Attempt checked=a;std::string code;
+     if(!validCallback(checked,f,code)){reply(peer.s,false);continue;}
+     reply(peer.s,true);geode::queueInMainThread([gen=a.gen,f=std::move(f)]{if(gen==aiGeneration&&pending)completePending(f);});return;
     }
-    throw std::runtime_error("ChatGPT authorization expired. Try again.");
-   }catch(std::exception const&){geode::queueInMainThread([gen=a.gen]{if(gen==aiGeneration)finish("ChatGPT sign-in cancelled, expired or local callback failed.");});}
+    if(stop->load())return;
+    geode::queueInMainThread([gen=a.gen]{if(gen==aiGeneration&&pending)finish("ChatGPT authorization expired. Try again.");});
+   }catch(std::exception const&){geode::queueInMainThread([gen=a.gen]{if(gen!=aiGeneration)return;if(pending)notice("Local callback unavailable. Use Connect ChatGPT > Paste callback.");else finish("Could not start the local callback listener.");});}
   }).detach();
  }catch(...){finish("Could not prepare secure ChatGPT authorization.");}
 }
 void disconnect(){
- ++aiGeneration;aiToken.clear();aiModel.clear();expires=0;connecting=false;
+ ++aiGeneration;clearPending();aiToken.clear();aiModel.clear();expires=0;connecting=false;
  auto token=std::move(refreshToken);auto client=clientId;refreshToken.clear();accountLabel.clear();
  if(token.empty()){notice("Disconnected locally. Manage access in ChatGPT settings.");return;}
  auto req=utils::web::WebRequest();req.followRedirects(false);
@@ -191,10 +233,10 @@ void disconnect(){
 void configureAI(){
  using namespace sfxauth;
  if(busy){notice("Wait until the current import finishes.");return;}
- if(connecting){notice("Complete the sign-in in your browser.");return;}
+ if(connecting){pendingPopup();return;}
  if(!aiToken.empty()&&expires>std::time(nullptr)+60){
   createQuickPopup("Using ChatGPT plan","Connected account: "+accountLabel+"\nOnly numerical audio diagnostics are sent. No original audio is uploaded.","Manage usage","Disconnect",[](auto*,bool ok){if(ok)sfxauth::disconnect();else utils::web::openLinkInBrowser("https://chatgpt.com/#settings/Usage");});return;
  }
  aiToken.clear();aiModel.clear();
- createQuickPopup("Continue with ChatGPT","Authorize SFX Rebuilder in your browser. Eligible ChatGPT plans can power up to three numeric DSP optimization attempts per import. No API key or browser token needed.","Cancel","Continue with ChatGPT",[](auto*,bool ok){if(ok)sfxauth::begin(false);});
+ createQuickPopup("Continue with ChatGPT","Authorize SFX Rebuilder in your browser. Eligible ChatGPT plans can power up to three numeric DSP optimization attempts per import. No API key or browser token needed. If the browser cannot reach 127.0.0.1, copy its full address, return to the game, and press Connect ChatGPT again.","Cancel","Continue with ChatGPT",[](auto*,bool ok){if(ok)sfxauth::begin(false);});
 }
