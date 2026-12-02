@@ -38,5 +38,12 @@ int main(){
  auto longer=sfx::autoMatch(target,adaptive,96,48);
  assert(longer.accepted&&longer.quality.longEvents>0&&longer.quality.meanDurationMs>100);
  assert(longer.quality.peakVoices<=28&&longer.quality.actualRms>0.01);
+ // Official song atoms must never be treated as ordinary SFX grains.
+ std::vector<float> official(sfx::rate*4);
+ for(size_t i=0;i<official.size();++i){double t=double(i)/sfx::rate;official[i]=float(.25*std::sin(2*std::numbers::pi*110*t)+.1*std::sin(2*std::numbers::pi*440*t));}
+ std::vector<sfx::Atom> music;sfx::addMusic(music,10001234,official);
+ auto song=sfx::autoMatch(official,music,96,48);
+ assert(song.accepted&&song.quality.songEvents>0&&song.quality.songsScanned==1);
+ for(auto& e:song.events)assert(e.id==10001234&&e.speed==1.f);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

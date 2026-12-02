@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.20",
+  "version": "v0.1.21",
   "developer": "SFX Lab",
-  "description": "Adaptive long and short native SFX grains, phase-aware selection and automatic loudness matching."
+  "description": "Adaptive native audio reconstruction with whole-fragment timbre rejection, leave-one-out pruning and high-confidence official music-library Song Triggers."
 }

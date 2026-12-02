@@ -1,6 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/binding/SFXTriggerGameObject.hpp>
+#include <Geode/binding/SongTriggerGameObject.hpp>
+#include <Geode/binding/SongInfoObject.hpp>
+#include <Geode/binding/MusicDownloadManager.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/general.hpp>
 #include <Geode/utils/async.hpp>
@@ -94,7 +97,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.20\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.21\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -105,8 +108,9 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Detailed spectral magnitude similarity: {:.2f}% (not perceptual similarity)\nPeak: original {:.3f} | reconstructed {:.3f}\nRMS: original {:.4f} | reconstructed {:.4f}\n",100*q.timbre,q.targetPeak,q.actualPeak,q.targetRms,q.actualRms);
  report+=fmt::format("Multiscale spectral similarity: {:.2f}%\n20 ms RMS envelope similarity: {:.2f}%\nPeak with simulated trigger timing jitter: {:.3f}\n",100*q.multiscale,100*q.envelope,q.stressPeak);
  report+=fmt::format("Spectral flatness (energy-weighted, 50 ms windows; lower is more tonal):\n300-3000 Hz: original {:.4f} | reconstructed {:.4f}\n2000-8000 Hz: original {:.4f} | reconstructed {:.4f}\nSimultaneous SFX: mean {:.1f} | max {}\nSelected texture correction strength: {:.2f}\n",q.targetFlatness[0],q.actualFlatness[0],q.targetFlatness[1],q.actualFlatness[1],q.averageVoices,q.peakVoices,q.textureCorrection);
- report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX only: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
+ report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX and official songs: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
  report+=fmt::format("Adaptive fragments: 72 / 160 ms, 96 ms fallback\nMean duration: {:.1f} ms | long: {} | short: {}\n",q.meanDurationMs,q.longEvents,q.shortEvents);
+ report+=fmt::format("Random-effect filter: {} redundant SFX removed after mix validation\nOfficial songs scanned: {} | Song Triggers: {}\n",q.removedEvents,q.songsScanned,q.songEvents);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -132,20 +136,29 @@ class $modify(SFXRebuilderUI, EditorUI) {
         if(busy.exchange(true)){notice("An import is already running.");return;}
         if(m_editorLayer->m_isPlatformer){busy=false;notice("Classic levels only in this version.");return;}
         auto serial=m_fields->serial;auto diagnostics=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
-        auto path=MusicDownloadManager::sharedState()->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
+        auto manager=MusicDownloadManager::sharedState();
+        std::map<int,fs::path> musicFiles;
+        if(auto downloaded=manager->getDownloadedSongs())for(unsigned i=0;i<downloaded->count()&&musicFiles.size()<8;++i){
+            auto info=static_cast<SongInfoObject*>(downloaded->objectAtIndex(i));
+            if(!info||info->m_songID<10000000||info->m_isBlocked||!manager->getMusicObject(info->m_songID))continue;
+            auto p=manager->pathForSong(info->m_songID);auto f=fs::u8path(std::string(p.c_str()));std::error_code ec;
+            if(fs::is_regular_file(f,ec))musicFiles.emplace(info->m_songID,f);
+        }
+        auto path=manager->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
         constexpr int frame=96,layers=8,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
-        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics](utils::file::PickResult result){
+        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics,musicFiles=std::move(musicFiles)](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
             if(serial!=editorSerial||!EditorUI::get()){busy=false;return;}
-            log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()){busy=false;notice("No local SFX found. Download some SFX in GD first. Cache: "+utf8(library));return;}
+            log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()&&musicFiles.empty()){busy=false;notice("No local SFX or official songs found. Download audio in GD first. Cache: "+utf8(library));return;}
             Notification::create("Analysing audio and local SFX...",NotificationIcon::Info)->show();
-            std::thread([serial,files=std::move(files),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics]() mutable {
+            std::thread([serial,files=std::move(files),musicFiles=std::move(musicFiles),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
                     std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds,7);sfx::addAtoms(bank,id,audio,72,24,speeds,7);sfx::addAtoms(bank,id,audio,160,48,speeds,8);}}
-                    if(bank.empty())throw std::runtime_error("Could not decode any SFX in the library.");
+                    for(auto const& [id,p]:musicFiles){auto audio=decode(sys.p,p,180);if(!audio.empty())sfx::addMusic(bank,id,std::move(audio));}
+                    if(bank.empty())throw std::runtime_error("Could not decode any native audio in the library.");
                     auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
                         geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Reconstruction {} complete: {:.2f}%",attempt,q.score*100),NotificationIcon::Info)->show();});
@@ -166,19 +179,20 @@ class $modify(SFXRebuilderUI, EditorUI) {
                                     obj->m_soundID=e.id;obj->m_speed=e.pitch;obj->m_pitchIndex=0;
                                     obj->m_volume=e.gain;obj->m_start=e.startMs;obj->m_end=e.endMs;
                                     obj->m_fadeIn=e.fadeIn;obj->m_fadeOut=e.fadeOut;obj->m_soundDuration=e.sourceDuration;
+                                    if(e.id>=10000000){auto song=static_cast<SongTriggerGameObject*>(obj);song->m_songChannel=1;song->m_prep=false;song->m_loadPrep=false;song->m_dontReset=false;}
                                     obj->m_loop=false;obj->m_unique=false;obj->m_override=false;obj->m_preload=false;obj->m_minInterval=0;
                                     ++count;
                                 }
                             }
                             objects.clear();pending.clear();
                         };
-                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,3602,2,{:.3f},3,{:.3f},392,{};",p.x,150.f+30.f*e.lane,e.id);pending.push_back(e);if(pending.size()>=500)flush();}
+                        for(auto const& e:result.events){auto p=layer->posForTime(float(offset+e.timeMs/1000.));objects+=fmt::format("1,{},2,{:.3f},3,{:.3f},392,{};",e.id>=10000000?1934:3602,p.x,150.f+30.f*e.lane,e.id);pending.push_back(e);if(pending.size()>=500)flush();}
                         flush();layer->dirtifyTriggers();
                         auto report=frequencyReport(result.quality,count,result.events.size());
                         bool copied=utils::clipboard::write(report.c_str());
                         log::info("{}",report);
                         // Do not open a modal: long reports can hide the OK button on mobile.
-                        Notification::create(fmt::format("{} SFX added. {}",count,copied?"Report copied.":"Copy failed; see SFX Debug."),NotificationIcon::Info)->show();
+                        Notification::create(fmt::format("{} audio triggers added. {}",count,copied?"Report copied.":"Copy failed; see SFX Debug."),NotificationIcon::Info)->show();
                     });
                 }catch(std::exception const& e){std::string message=e.what();geode::queueInMainThread([serial,message]{busy=false;if(EditorUI::get()&&serial==editorSerial)notice(message);});}
             }).detach();
