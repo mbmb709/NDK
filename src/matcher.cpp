@@ -979,7 +979,7 @@ static void recoverSpeechGaps(Result& r,const Samples& target,const std::vector<
  for(size_t p=0;p+n<=target.size();p+=hop){
   auto wanted=frames(target,p,n);auto tex=texture(wanted[0]);auto profile=vocalProfile(wanted[0]);
   if(profile.voiceShare<.18f)continue;
-  Samples actual(mix.begin()+p,mix.begin()+p+n);auto oldRaw=fft(actual,0,n),oldTex=texture(oldRaw);
+  Samples actual(mix.begin()+p,mix.begin()+p+n);auto oldRaw=fft(actual,0,n);auto oldTex=texture(oldRaw);
   bool tonal=profile.periodicity>=.25f;
   bool transient=!tonal&&profile.voiceShare>.30f&&tex.flatness[0]>.12f;
   if(!tonal&&!transient)continue;
