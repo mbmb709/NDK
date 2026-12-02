@@ -30,11 +30,12 @@ unsigned long long editorSerial=0;
 struct System { FMOD::System* p=nullptr; ~System(){if(p)p->release();} };
 struct Sound { FMOD::Sound* p=nullptr; ~Sound(){if(p)p->release();} };
 std::string utf8(fs::path const& p){auto s=p.u8string();return {reinterpret_cast<const char*>(s.data()),s.size()};}
-std::vector<float> decode(FMOD::System* sys,fs::path const& path,int maxSeconds){
+std::vector<float> decode(FMOD::System* sys,fs::path const& path,int maxSeconds,int stemChannel=-1){
     Sound sound; auto name=utf8(path);
     if(sys->createSound(name.c_str(),FMOD_CREATESTREAM|FMOD_OPENONLY|FMOD_ACCURATETIME,nullptr,&sound.p)!=FMOD_OK || !sound.p)return {};
     FMOD_SOUND_FORMAT fmt; int channels=0,bits=0; float rate=0; unsigned frames=0;
     if(sound.p->getFormat(nullptr,&fmt,&channels,&bits)!=FMOD_OK||sound.p->getDefaults(&rate,nullptr)!=FMOD_OK||sound.p->getLength(&frames,FMOD_TIMEUNIT_PCM)!=FMOD_OK)return {};
+    if(stemChannel>=0&&channels!=2)return {};
     if(channels<1||channels>16||rate<1000||rate>384000||bits<8||bits>32||!frames)return {};
     int bytes=bits/8; if(fmt!=FMOD_SOUND_FORMAT_PCM8&&fmt!=FMOD_SOUND_FORMAT_PCM16&&fmt!=FMOD_SOUND_FORMAT_PCM24&&fmt!=FMOD_SOUND_FORMAT_PCM32&&fmt!=FMOD_SOUND_FORMAT_PCMFLOAT)return {};
     unsigned maxFrames=std::min(frames,static_cast<unsigned>(maxSeconds*rate));
@@ -48,8 +49,8 @@ std::vector<float> decode(FMOD::System* sys,fs::path const& path,int maxSeconds)
             else if(bits==16){int16_t t;std::memcpy(&t,q,2);v=t/32768.f;}
             else if(bits==24){int32_t t=q[0]|(q[1]<<8)|(q[2]<<16);if(t&0x800000)t-=0x1000000;v=t/8388608.f;}
             else if(bits==32){int32_t t;std::memcpy(&t,q,4);v=t/2147483648.f;}
-            if(std::isfinite(v))sum+=v;
-        }float mono=std::clamp(sum/channels,-1.f,1.f);++seen;accum+=mono;++samples;phase+=sfx::rate;
+            if(std::isfinite(v)&&(stemChannel<0||c==stemChannel))sum+=v;
+        }float mono=std::clamp(sum/(stemChannel>=0?1:channels),-1.f,1.f);++seen;accum+=mono;++samples;phase+=sfx::rate;
         if(phase>=rate){res.push_back(accum/samples);phase-=rate;accum=0;samples=0;while(phase>=rate){res.push_back(mono);phase-=rate;}}
         }if(read<wanted)break;}
     return res;
@@ -97,7 +98,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.25\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.26\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -114,6 +115,8 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Vocal profile: spectral envelope / harmonic spacing (not phoneme recognition)\nSelected: {}\nVoice-band spectral similarity 300-3500 Hz: {:.2f}% | baseline {:.2f}%\n",q.alternateSelected?"locally validated vocal recovery":"v0.1.21 baseline",100*q.voiceBandSimilarity,100*q.baselineVoiceSimilarity);
  report+=fmt::format("Vocal index representatives: {}\nReplacement trials: {} | retained: {}\nTrial voice-band similarity: {:.2f}%\nOfficial song memory skips: {} | searched local 2000 / 800 ms fragments\n",q.vocalAtoms,q.replacementTrials,q.replacements,100*q.trialVoiceSimilarity,q.songsMemorySkipped);
  report+=fmt::format("Speech-like windows: voiced {} | unvoiced/transient {} (not recognized phonemes)\nRetained voice-gap SFX: {} | sections retained {} | reverted {}\nTrial spectral {:.2f}% | envelope {:.2f}% | excess flatness {:.4f}\n",q.voicedWindows,q.consonantWindows,q.voiceAdditions,q.retainedSections,q.revertedSections,100*q.trialTimbre,100*q.trialEnvelope,q.trialRoughness);
+ if(q.stemMode)report+=fmt::format("AI-separated input: vocals left / accompaniment right\nIndependent vocal triggers: {} | accompaniment triggers: {}\nIsolated vocal spectral similarity: {:.2f}% | envelope: {:.2f}% | level: {:+.2f} dB\nVocal fragments: 40 ms (72 ms fallback); native audio only\n",q.vocalTriggers,q.instrumentTriggers,100*q.isolatedVoiceSimilarity,100*q.isolatedVoiceEnvelope,q.isolatedVoiceLevelDb);
+ else report+="AI stems not supplied: standard v0.1.25 reconstruction. Import a .sfxstems.wav file prepared using the external separator.\n";
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -158,14 +161,22 @@ class $modify(SFXRebuilderUI, EditorUI) {
             std::thread([serial,files=std::move(files),musicFiles=std::move(musicFiles),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
-                    auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
-                    std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds,7);sfx::addAtoms(bank,id,audio,72,24,speeds,7);sfx::addAtoms(bank,id,audio,160,48,speeds,8);}}
+                    bool stemMode=utf8(selected.filename()).ends_with(".sfxstems.wav");
+                    std::vector<float> vocals,backing,target;
+                    if(stemMode){
+                     vocals=decode(sys.p,selected,601,0);backing=decode(sys.p,selected,601,1);
+                     if(vocals.empty()||vocals.size()!=backing.size())throw std::runtime_error("Invalid SFX stems WAV: expected 2 channels, vocals left and accompaniment right.");
+                     target.resize(vocals.size());for(size_t k=0;k<target.size();++k)target[k]=vocals[k]+backing[k];
+                    }else target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
+                    std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds,7);sfx::addAtoms(bank,id,audio,72,24,speeds,7);sfx::addAtoms(bank,id,audio,160,48,speeds,8);
+                     if(stemMode&&bank.size()<84000){sfx::addAtoms(bank,id,audio,40,12,speeds,2);}
+                    }}
                     int scannedSongs=0,skippedSongs=0;for(auto const& [id,p]:musicFiles){
                      auto audio=decode(sys.p,p,600);if(audio.empty())continue;++scannedSongs;bool skipped=false;
-                     sfx::addMusicIfMatching(bank,id,std::move(audio),target,96ull*1024*1024,skipped);if(skipped)++skippedSongs;
+                     sfx::addMusicIfMatching(bank,id,std::move(audio),stemMode?backing:target,96ull*1024*1024,skipped);if(skipped)++skippedSongs;
                     }
                     if(bank.empty())throw std::runtime_error("Could not decode any native audio in the library.");
-                    auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
+                    auto result=stemMode?sfx::matchStems(vocals,backing,bank,frame,overlap):sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
                         geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Reconstruction {} complete: {:.2f}%",attempt,q.score*100),NotificationIcon::Info)->show();});
                     });result.quality.songsScanned=scannedSongs;result.quality.songsMemorySkipped=skippedSongs;if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");

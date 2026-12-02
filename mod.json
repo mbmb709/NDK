@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.25",
+  "version": "v0.1.26",
   "developer": "SFX Lab",
-  "description": "Native SFX vocal recovery with local validation, voiced/unvoiced fragment matching and section-level rollback."
+  "description": "Optional AI-separated vocal/accompaniment import with independent native-trigger reconstruction and vocal diagnostics; normal imports retain v0.1.25."
 }

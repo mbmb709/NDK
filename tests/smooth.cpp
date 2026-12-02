@@ -58,5 +58,12 @@ int main(){
  assert(single.quality.retainedSections>=0&&single.quality.revertedSections>=0);
  assert(single.quality.voiceAdditions>=0);
  assert(std::isfinite(single.quality.trialTimbre));
+ std::vector<sfx::Atom> stemBank=adaptive;
+ sfx::addAtoms(stemBank,3,treble,40,12,speeds,2);
+ auto stems=sfx::matchStems(treble,bass,stemBank,96,48);
+ assert(stems.accepted&&stems.quality.stemMode);
+ assert(stems.quality.instrumentTriggers>0&&stems.quality.vocalTriggers>0);
+ assert(stems.quality.actualPeak<=.961);
+ assert(std::isfinite(stems.quality.isolatedVoiceLevelDb));
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

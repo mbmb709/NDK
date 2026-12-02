@@ -1059,6 +1059,56 @@ static void retainLocalSections(Result& base,const Result& edited,const Samples&
  }
  stats.accepted=kept;stats.additions=added;renderVariant(base,sources,mix,0);
 }
+// AI separation is performed outside the game. Both isolated stems are used
+// as analysis targets only; every emitted object refers to native game audio.
+Result matchStems(const Samples& vocals,const Samples& backing,const std::vector<Atom>& bank,int frameMs,int overlapMs){
+ Result result;if(vocals.empty()||vocals.size()!=backing.size()||bank.empty())return result;
+ Samples target(vocals.size());for(size_t i=0;i<target.size();++i)target[i]=vocals[i]+backing[i];
+ SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
+ std::vector<Atom> instrumental,voice;
+ for(auto& a:bank){
+  if(a.frameMs!=40)instrumental.push_back(a);
+  if(a.frameMs==40&&a.vocal.voiceShare>=.12f)voice.push_back(a);
+ }
+ // If no short vocal-like crops exist, use existing 72 ms atoms rather than
+ // quietly reverting to mixture matching.
+ int voiceFrame=40,voiceFade=12;
+ if(voice.empty()){voiceFrame=72;voiceFade=24;for(auto& a:bank)if(a.frameMs==72)voice.push_back(a);}
+ Tuning inst;auto share=targetShares(backing);for(int i=0;i<4;++i)inst.priority[i]=std::clamp(std::sqrt(share[i]/.25),.65,1.65);
+ inst.waveformWeight=.48;inst.cleanTexture=true;inst.trueMix=true;inst.adaptiveFrames=true;inst.rejectRandom=true;
+ inst.bassPower=1.;
+ auto songs=selectMusic(backing,instrumental,2000);auto shortSongs=selectMusic(backing,instrumental,800,songs);
+ songs.insert(songs.end(),shortSongs.begin(),shortSongs.end());
+ Samples residual=backing;Samples nativeMusic(target.size());for(auto& e:songs)renderEvent(nativeMusic,*sources.at(e.id),e);
+ for(size_t i=0;i<residual.size();++i)residual[i]-=nativeMusic[i];
+ auto b=match(residual,instrumental,frameMs,7,0,overlapMs,.96f,.36f,inst);
+ b.events.insert(b.events.end(),songs.begin(),songs.end());
+ // Analyze speech-like regions independently, with 14 ms hops for 40 ms
+ // grains. This does not claim phoneme recognition or speech synthesis.
+ Tuning vt;vt.priority={.55,1.25,1.55,1.15};vt.waveformWeight=.43;
+ vt.cleanTexture=true;vt.trueMix=true;vt.rejectRandom=true;vt.componentFit=true;vt.bassPower=1.;
+ auto v=match(vocals,voice,voiceFrame,4,0,voiceFade,.96f,.30f,vt);
+ result.events=std::move(b.events);int instrumentCount=int(result.events.size());
+ for(auto e:v.events){e.lane+=10;result.events.push_back(e);}
+ result.removedEvents=b.removedEvents+v.removedEvents;
+ std::stable_sort(result.events.begin(),result.events.end(),[](auto& a,auto& b){return a.timeMs<b.timeMs;});
+ Samples mixed(target.size());renderVariant(result,sources,mixed,0);protectPeaks(result,target,sources,mixed,.96f);
+ Samples voiceMix(target.size());for(auto& e:result.events)if(e.lane>=10)renderEvent(voiceMix,*sources.at(e.id),e);
+ auto qv=compareAudio(vocals,voiceMix);result.quality=compareAudio(target,mixed);
+ auto& q=result.quality;q.stemMode=true;q.instrumentTriggers=instrumentCount;q.vocalTriggers=int(v.events.size());
+ q.isolatedVoiceSimilarity=qv.timbre;q.isolatedVoiceEnvelope=qv.envelope;
+ q.isolatedVoiceLevelDb=20*std::log10(std::max(qv.actualRms,1e-12)/std::max(qv.targetRms,1e-12));
+ q.voiceBandSimilarity=guardMetrics(target,mixed).voice;q.stressPeak=result.stressPeak;
+ q.removedEvents=result.removedEvents;q.songEvents=int(songs.size());q.vocalAtoms=int(voice.size());
+ for(auto& a:bank)if(!a.frameMs)++q.songsScanned;
+ std::vector<std::pair<size_t,int>> boundaries;double voiceTime=0;
+ for(auto& e:result.events){size_t p=samplePos(e),end=std::min(target.size(),p+size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed))));if(p>=end)continue;boundaries.emplace_back(p,1);boundaries.emplace_back(end,-1);voiceTime+=end-p;
+  double duration=double(e.endMs-e.startMs)/e.speed;q.meanDurationMs+=duration;if(duration>=140)++q.longEvents;if(duration<=80)++q.shortEvents;}
+ std::sort(boundaries.begin(),boundaries.end());int active=0;for(auto [pos,delta]:boundaries){active+=delta;q.peakVoices=std::max(q.peakVoices,active);}
+ q.averageVoices=voiceTime/target.size();if(!result.events.empty())q.meanDurationMs/=result.events.size();
+ q.rmsErrorDb=20*std::log10(std::max(q.actualRms,1e-12)/std::max(q.targetRms,1e-12));
+ result.fit=q.score;result.attempts=1;result.accepted=!result.events.empty();return result;
+}
 Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress){
  Result result;if(audio.empty()||bank.empty())return result;
  SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
