@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.24",
+  "version": "v0.1.25",
   "developer": "SFX Lab",
-  "description": "Native audio reconstruction using cached formant-envelope and periodicity features, validated individual trigger substitutions, and local official song matching."
+  "description": "Native SFX vocal recovery with local validation, voiced/unvoiced fragment matching and section-level rollback."
 }

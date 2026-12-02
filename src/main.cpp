@@ -97,7 +97,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.24\nAutomatic baseline / component comparison\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.25\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -111,8 +111,9 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX and official songs: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
  report+=fmt::format("Adaptive fragments: 72 / 160 ms, 96 ms fallback\nMean duration: {:.1f} ms | long: {} | short: {}\n",q.meanDurationMs,q.longEvents,q.shortEvents);
  report+=fmt::format("Random-effect filter: {} redundant SFX removed after mix validation\nOfficial songs scanned: {} | Song Triggers: {}\n",q.removedEvents,q.songsScanned,q.songEvents);
- report+=fmt::format("Vocal profile: spectral envelope / harmonic spacing (not phoneme recognition)\nSelected: {}\nVoice-band spectral similarity 300-3500 Hz: {:.2f}% | baseline {:.2f}%\n",q.alternateSelected?"validated vocal substitutions":"v0.1.21 baseline",100*q.voiceBandSimilarity,100*q.baselineVoiceSimilarity);
+ report+=fmt::format("Vocal profile: spectral envelope / harmonic spacing (not phoneme recognition)\nSelected: {}\nVoice-band spectral similarity 300-3500 Hz: {:.2f}% | baseline {:.2f}%\n",q.alternateSelected?"locally validated vocal recovery":"v0.1.21 baseline",100*q.voiceBandSimilarity,100*q.baselineVoiceSimilarity);
  report+=fmt::format("Vocal index representatives: {}\nReplacement trials: {} | retained: {}\nTrial voice-band similarity: {:.2f}%\nOfficial song memory skips: {} | searched local 2000 / 800 ms fragments\n",q.vocalAtoms,q.replacementTrials,q.replacements,100*q.trialVoiceSimilarity,q.songsMemorySkipped);
+ report+=fmt::format("Speech-like windows: voiced {} | unvoiced/transient {} (not recognized phonemes)\nRetained voice-gap SFX: {} | sections retained {} | reverted {}\nTrial spectral {:.2f}% | envelope {:.2f}% | excess flatness {:.4f}\n",q.voicedWindows,q.consonantWindows,q.voiceAdditions,q.retainedSections,q.revertedSections,100*q.trialTimbre,100*q.trialEnvelope,q.trialRoughness);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }

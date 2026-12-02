@@ -55,5 +55,8 @@ int main(){
  assert(sfx::addMusicIfMatching(shortMusic,10001234,official,excerpt,1024*1024,memorySkip));
  auto shortSong=sfx::autoMatch(excerpt,shortMusic,96,48);
  assert(shortSong.accepted&&shortSong.quality.songEvents>0);
+ assert(single.quality.retainedSections>=0&&single.quality.revertedSections>=0);
+ assert(single.quality.voiceAdditions>=0);
+ assert(std::isfinite(single.quality.trialTimbre));
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }
