@@ -9,6 +9,11 @@
 #include <Geode/utils/async.hpp>
 #include <Geode/fmod/fmod.hpp>
 #include <Geode/ui/Notification.hpp>
+#include <Geode/utils/web.hpp>
+#include <Geode/ui/Popup.hpp>
+#include <future>
+#include <chrono>
+#include <sstream>
 #include <cstdint>
 #include "matcher.hpp"
 #include <algorithm>
@@ -98,7 +103,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.26\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.27\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -117,6 +122,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Speech-like windows: voiced {} | unvoiced/transient {} (not recognized phonemes)\nRetained voice-gap SFX: {} | sections retained {} | reverted {}\nTrial spectral {:.2f}% | envelope {:.2f}% | excess flatness {:.4f}\n",q.voicedWindows,q.consonantWindows,q.voiceAdditions,q.retainedSections,q.revertedSections,100*q.trialTimbre,100*q.trialEnvelope,q.trialRoughness);
  if(q.stemMode)report+=fmt::format("AI-separated input: vocals left / accompaniment right\nIndependent vocal triggers: {} | accompaniment triggers: {}\nIsolated vocal spectral similarity: {:.2f}% | envelope: {:.2f}% | level: {:+.2f} dB\nVocal fragments: 40 ms (72 ms fallback); native audio only\n",q.vocalTriggers,q.instrumentTriggers,100*q.isolatedVoiceSimilarity,100*q.isolatedVoiceEnvelope,q.isolatedVoiceLevelDb);
  else report+="AI stems not supplied: standard v0.1.25 reconstruction. Import a .sfxstems.wav file prepared using the external separator.\n";
+ report+=fmt::format("ChatGPT AI parameter proposals: {} | accepted: {} (numeric diagnostics only)\n",q.aiTrials,q.aiAccepted);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -124,11 +130,96 @@ void notice(std::string const& msg){FLAlertLayer::create("SFX Rebuilder",msg.c_s
 int idFor(fs::path const& file){auto s=file.stem().string();if(s.empty()||s[0]!='s')return 0;s.erase(0,1);if(s.empty()||s.size()>8||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))return 0;return std::stoi(s);}
 std::map<int,fs::path> scan(fs::path const& path){std::map<int,fs::path> out;std::error_code ec;if(!fs::is_directory(path,ec))return out;for(fs::directory_iterator it(path,fs::directory_options::skip_permission_denied,ec),end;it!=end&&!ec;it.increment(ec)){if(it->is_regular_file(ec)&&it->path().extension()==".ogg"){int id=idFor(it->path());if(id>0)out[id]=it->path();}ec.clear();}return out;}
 }
+
+// Explicit opt-in; credential exists in memory only. Never log request bodies,
+// authentication headers, or service error bodies. No backend-api requests.
+std::string aiToken,aiModel;
+int aiGeneration=0;
+std::string jwtPayload(std::string const& token){
+ auto start=token.find('.');if(start==std::string::npos)return {};
+ auto end=token.find('.',start+1);if(end==std::string::npos)return {};
+ std::string out;unsigned bits=0;int n=0;
+ for(size_t i=start+1;i<end;++i){char c=token[i];int v=c>='A'&&c<='Z'?c-'A':c>='a'&&c<='z'?c-'a'+26:c>='0'&&c<='9'?c-'0'+52:c=='-'?62:c=='_'?63:-1;if(v<0)return {};bits=(bits<<6)|unsigned(v);n+=6;if(n>=8){n-=8;out.push_back(char((bits>>n)&255));}}
+ return out;
+}
+bool authorizedToken(std::string const& token){
+ if(token.size()<20||token.size()>16000||token.find_first_of(" \r\n\t")!=std::string::npos)return false;
+ auto payload=matjson::parse(jwtPayload(token));if(payload.isErr())return false;
+ auto j=payload.unwrap();
+ auto scope=j["scope"].asString().unwrapOr("");
+ auto issuer=j["iss"].asString().unwrapOr("");
+ auto audience=j["aud"].asString().unwrapOr("");
+ return issuer=="https://auth.openai.com"&&audience=="https://api.openai.com/v1"&&(" "+scope+" ").find(" chatgpt.tokens.use.direct ")!=std::string::npos;
+}
+void configureAI(){
+ if(busy){notice("Wait until the current import finishes.");return;}
+ if(!aiToken.empty()){
+  createQuickPopup("ChatGPT AI","Disconnect the current ChatGPT OAuth token?","Cancel","Disconnect",[](auto*,bool ok){if(ok){++aiGeneration;aiToken.clear();aiModel.clear();notice("ChatGPT disconnected.");}});return;
+ }
+ createQuickPopup("ChatGPT AI","Copy a NEW Sign in with ChatGPT OAuth access token authorized for chatgpt.tokens.use.direct to your clipboard. Browser session tokens do not qualify. Only numeric audio diagnostics will be sent to api.openai.com. Up to 3 requests per import. Token stays in RAM.","Cancel","Paste token",[](auto*,bool ok){
+  if(!ok)return;
+  auto token=utils::clipboard::read();if(token.starts_with("Bearer "))token.erase(0,7);
+  while(!token.empty()&&(token.back()=='\r'||token.back()=='\n'||token.back()==' '))token.pop_back();
+  if(!authorizedToken(token)){notice("Not an authorized ChatGPT plan OAuth token. Use the official Sign in with ChatGPT flow.");return;}
+  auto generation=++aiGeneration;
+  auto req=utils::web::WebRequest();req.header("Authorization","Bearer "+token).followRedirects(false);
+  async::spawn(req.get("https://api.openai.com/v1/models"),[token=std::move(token),generation](utils::web::WebResponse resp) mutable{
+   if(generation!=aiGeneration)return;
+   if(resp.code()!=200){notice(fmt::format("ChatGPT connection failed (HTTP {}). Check token authorization/expiry.",resp.code()));return;}
+   auto parsed=resp.json();if(parsed.isErr()){notice("Invalid model catalog.");return;}
+   auto data=parsed.unwrap();auto list=data["models"].asArray();if(list.isErr()){notice("No authorized ChatGPT model catalog.");return;}
+   std::string chosen;
+   for(auto& item:list.unwrap()){auto slug=item["slug"].asString().unwrapOr("");auto visible=item["visibility"].asString().unwrapOr("");if(visible=="list"&&slug.starts_with("gpt-")&&!slug.contains("codex")){chosen=slug;break;}}
+   if(chosen.empty()){notice("No compatible model available for this ChatGPT plan.");return;}
+   aiToken=std::move(token);aiModel=chosen;notice("ChatGPT connected. AI optimization enabled for ordinary imports.");
+  });
+ });
+}
+std::string readSSE(std::string const& body){
+ std::istringstream lines(body);std::string line,out;bool completed=false;
+ while(std::getline(lines,line)){if(!line.starts_with("data: "))continue;auto j=matjson::parse(line.substr(6));if(j.isErr())continue;auto e=j.unwrap();auto type=e["type"].asString().unwrapOr("");
+  if(type=="response.output_text.delta")out+=e["delta"].asString().unwrapOr("");
+  if(type=="response.completed")completed=true;
+  if(type=="response.failed"||type=="response.incomplete"||type=="error"||out.size()>16000)return {};
+ }return completed?out:std::string{};
+}
+std::string askAI(std::string const& token,std::string const& model,std::string const& prompt){
+ auto promise=std::make_shared<std::promise<std::string>>();auto future=promise->get_future();
+ geode::queueInMainThread([promise,token,model,prompt]{
+  auto body=matjson::makeObject({{"model",model},{"store",false},{"stream",true},{"input",matjson::Value::array()}});
+  body["input"].push(matjson::makeObject({{"role","user"},{"content",prompt}}));
+  auto req=utils::web::WebRequest();req.header("Authorization","Bearer "+token).header("Content-Type","application/json").followRedirects(false).bodyJSON(body);
+  async::spawn(req.post("https://api.openai.com/v1/responses"),[promise](utils::web::WebResponse resp){try{promise->set_value(resp.code()==200?readSSE(resp.string().unwrapOr("")):std::string{});}catch(...){try{promise->set_value({});}catch(...){}}});
+ });
+ if(future.wait_for(std::chrono::seconds(120))!=std::future_status::ready)return {};
+ return future.get();
+}
+void optimizeAI(sfx::Result& result,std::vector<float> const& target,std::vector<sfx::Atom> const& bank,std::string const& token,std::string const& model){
+ if(token.empty()||model.empty()||result.events.empty()||result.quality.stemMode)return;
+ std::string history;int rejected=0;
+ for(int attempt=0;attempt<3&&rejected<2;++attempt){
+  auto& q=result.quality;std::string prompt="You are a DSP parameter advisor. Only return a JSON array of four finite numbers 0.75 to 1.25 (gain multipliers for bass 0-150 Hz, low-mid 150-500, mid 500-2000, high 2000-12000). No markdown. Prioritize intelligibility of vocals, preserve the native SFX instrumental, avoid metallic sound. Local renderer checks your suggestion and rejects deterioration. You cannot hear this audio. ";
+  prompt+=fmt::format("Spectral similarity {:.5f}, voice-band {:.5f}, envelope {:.5f}, RMS dB {:.3f}. Target/reconstructed band power ratios: ",q.timbre,q.voiceBandSimilarity,q.envelope,q.rmsErrorDb);
+  for(int i=0;i<4;++i)prompt+=fmt::format("{:.5f} ",q.actual[i]/std::max(q.target[i],1e-12));
+  prompt+=history;++result.quality.aiTrials;
+  auto answer=askAI(token,model,prompt);if(answer.empty())break;
+  auto parsed=matjson::parse(answer);if(parsed.isErr()){++rejected;history+=" Previous answer invalid.";continue;}
+  auto arr=parsed.unwrap().asArray();if(arr.isErr()||arr.unwrap().size()!=4){++rejected;continue;}
+  sfx::BandValues gains{};bool valid=true;
+  for(size_t i=0;i<4;++i){auto n=arr.unwrap()[i].asDouble();if(n.isErr()){valid=false;break;}gains[i]=n.unwrap();}
+  if(!valid){++rejected;continue;}
+  bool accepted=sfx::applyAIProfile(result,target,bank,gains);
+  if(accepted){++result.quality.aiAccepted;rejected=0;}else ++rejected;
+  history+=fmt::format(" Trial [{:.3f},{:.3f},{:.3f},{:.3f}]: {}.",gains[0],gains[1],gains[2],gains[3],accepted?"accepted":"rejected");
+ }
+}
+
 class $modify(SFXRebuilderUI, EditorUI) {
     struct Fields { unsigned long long serial=0; };
     bool init(LevelEditorLayer* layer){if(!EditorUI::init(layer))return false;m_fields->serial=++editorSerial;
         auto menu=CCMenu::create();menu->setID("sfx-rebuilder-menu"_spr);auto size=CCDirector::sharedDirector()->getWinSize();menu->setPosition({size.width-54.f,size.height-45.f});
-        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);button->setPosition({0,0});auto exportSprite=ButtonSprite::create("SFX Debug");exportSprite->setScale(.48f);auto exportButton=CCMenuItemSpriteExtra::create(exportSprite,this,menu_selector(SFXRebuilderUI::onExport));exportButton->setPosition({0,-24});menu->addChild(exportButton);addChild(menu,100);return true;}
+        auto sprite=ButtonSprite::create("SFX Import");sprite->setScale(.55f);auto button=CCMenuItemSpriteExtra::create(sprite,this,menu_selector(SFXRebuilderUI::onImport));menu->addChild(button);button->setPosition({0,0});auto exportSprite=ButtonSprite::create("SFX Debug");exportSprite->setScale(.48f);auto exportButton=CCMenuItemSpriteExtra::create(exportSprite,this,menu_selector(SFXRebuilderUI::onExport));exportButton->setPosition({0,-24});menu->addChild(exportButton);auto aiSprite=ButtonSprite::create("AI Token");aiSprite->setScale(.48f);auto aiButton=CCMenuItemSpriteExtra::create(aiSprite,this,menu_selector(SFXRebuilderUI::onAI));aiButton->setPosition({0,-48});menu->addChild(aiButton);addChild(menu,100);return true;}
+    void onAI(CCObject*){configureAI();}
     void onExport(CCObject*){
         auto dir=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
         auto source=dir/"SFX-diagnostics.zip";std::error_code ec;if(busy){notice("An import is running.");return;}if(!fs::is_regular_file(source,ec)){notice("Import audio once before exporting diagnostics.");return;}
@@ -153,12 +244,12 @@ class $modify(SFXRebuilderUI, EditorUI) {
         auto path=manager->pathForSFX(1);fs::path library=fs::u8path(std::string(path.c_str())).parent_path();
         constexpr int frame=96,layers=8,budget=0,overlap=48;constexpr double offset=0;constexpr float headroom=.92f,continuity=.12f;sfx::Speeds speeds{};for(int i=0;i<13;++i)speeds[i]=FMODAudioEngine::pitchForIdx(i*2-12);
         utils::file::FilePickOptions options;options.filters.push_back({"Audio / Video",{"*.mp3","*.wav","*.ogg","*.flac","*.mp4","*.m4a","*.aac","*.aiff","*.webm"}});
-        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics,musicFiles=std::move(musicFiles)](utils::file::PickResult result){
+        async::spawn(utils::file::pick(utils::file::PickMode::OpenFile,std::move(options)),[serial,library,frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics,musicFiles=std::move(musicFiles),token=aiToken,model=aiModel](utils::file::PickResult result){
             if(!result.isOk()){busy=false;notice("File picker failed.");return;}auto selected=result.unwrap();if(!selected){busy=false;return;}
             if(serial!=editorSerial||!EditorUI::get()){busy=false;return;}
             log::info("SFX cache: {}",utf8(library));auto files=scan(library);if(files.empty()&&musicFiles.empty()){busy=false;notice("No local SFX or official songs found. Download audio in GD first. Cache: "+utf8(library));return;}
             Notification::create("Analysing audio and local SFX...",NotificationIcon::Info)->show();
-            std::thread([serial,files=std::move(files),musicFiles=std::move(musicFiles),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics]() mutable {
+            std::thread([serial,files=std::move(files),musicFiles=std::move(musicFiles),selected=fs::u8path(std::string(selected->string())),frame,layers,budget,offset,overlap,headroom,continuity,speeds,diagnostics,token=std::move(token),model=std::move(model)]() mutable {
                 try{
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     bool stemMode=utf8(selected.filename()).ends_with(".sfxstems.wav");
@@ -179,7 +270,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
                     auto result=stemMode?sfx::matchStems(vocals,backing,bank,frame,overlap):sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
                         geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Reconstruction {} complete: {:.2f}%",attempt,q.score*100),NotificationIcon::Info)->show();});
-                    });result.quality.songsScanned=scannedSongs;result.quality.songsMemorySkipped=skippedSongs;if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
+                    });if(!stemMode&&!token.empty())optimizeAI(result,target,bank,token,model);result.quality.songsScanned=scannedSongs;result.quality.songsMemorySkipped=skippedSongs;if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
                     try{saveDiagnostics(diagnostics,files,bank,result,target.size());}catch(std::exception const& e){log::warn("SFX diagnostic export failed: {}",e.what());}
                     geode::queueInMainThread([serial,result=std::move(result),decoded,offset,diagnostics]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;

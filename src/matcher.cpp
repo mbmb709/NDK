@@ -1170,6 +1170,30 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  return result;
 }
 
+// AI can propose bounded gain multipliers only. No untrusted source IDs,
+// executable code, or direct level edits are accepted from the service.
+bool applyAIProfile(Result& r,const Samples& target,const std::vector<Atom>& bank,const BandValues& gains){
+ if(r.events.empty()||target.empty()||r.quality.stemMode)return false;
+ for(auto x:gains)if(!std::isfinite(x)||x<.75||x>1.25)return false;
+ SourceMap sources;for(auto& a:bank)sources.try_emplace(a.id,a.source);
+ Samples old(target.size()),trial(target.size());renderVariant(r,sources,old,0);
+ auto candidate=r;
+ for(auto& e:candidate.events){
+  if(e.id>=10000000)continue;
+  auto pcm=eventPCM(e,sources);if(pcm.empty())continue;
+  auto powers=bandPower(fft(pcm,0,std::min(pcm.size(),size_t(fftSize))));
+  double total=0,weighted=0;for(int k=0;k<4;++k){total+=powers[k];weighted+=powers[k]*gains[k];}
+  if(total>1e-12)e.gain=float(std::clamp(e.gain*weighted/total,0.,1.));
+ }
+ renderVariant(candidate,sources,trial,0);protectPeaks(candidate,target,sources,trial,.96f);
+ auto before=guardMetrics(target,old),after=guardMetrics(target,trial);
+ double a=before.voice+.6*before.timbre+.25*before.envelope-.025*before.voiceLevel-.02*before.volume-2*before.rough;
+ double c=after.voice+.6*after.timbre+.25*after.envelope-.025*after.voiceLevel-.02*after.volume-2*after.rough;
+ if(c<=a+.0004||after.voice<before.voice-.002||after.timbre<before.timbre-.003||after.rough>before.rough+.002||after.envelope<before.envelope-.008||after.volume>before.volume+.15)return false;
+ auto q=compareAudio(target,trial);auto& keep=candidate.quality;
+ keep.target=q.target;keep.actual=q.actual;keep.bandScore=q.bandScore;keep.waveform=q.waveform;keep.score=q.score;keep.timbre=q.timbre;keep.targetPeak=q.targetPeak;keep.actualPeak=q.actualPeak;keep.targetRms=q.targetRms;keep.actualRms=q.actualRms;keep.envelope=q.envelope;keep.multiscale=q.multiscale;keep.targetFlatness=q.targetFlatness;keep.actualFlatness=q.actualFlatness;keep.voiceBandSimilarity=after.voice;keep.rmsErrorDb=20*std::log10(std::max(q.actualRms,1e-12)/std::max(q.targetRms,1e-12));keep.stressPeak=candidate.stressPeak;
+ candidate.fit=q.score;r=std::move(candidate);return true;
+}
 void normalizeMix(Result& result,const std::vector<float>& mix){
  float peak=0;for(float x:mix)peak=std::max(peak,std::abs(x));
  float gain=.999f/std::max(.999f,peak);

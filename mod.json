@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.26",
+  "version": "v0.1.27",
   "developer": "SFX Lab",
-  "description": "Optional AI-separated vocal/accompaniment import with independent native-trigger reconstruction and vocal diagnostics; normal imports retain v0.1.25."
+  "description": "Experimental ChatGPT plan OAuth token paste and locally validated iterative numeric DSP optimization. No browser-session credential support."
 }
