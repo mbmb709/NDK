@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.21",
+  "version": "v0.1.22",
   "developer": "SFX Lab",
-  "description": "Adaptive native audio reconstruction with whole-fragment timbre rejection, leave-one-out pruning and high-confidence official music-library Song Triggers."
+  "description": "Native SFX and official songs: harmonic-aware timbre fitting, continuity regularization, shorter verified song crops and band-balanced loudness recovery."
 }

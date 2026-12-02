@@ -97,7 +97,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.21\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.22\nSingle reconstruction\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -111,6 +111,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX and official songs: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
  report+=fmt::format("Adaptive fragments: 72 / 160 ms, 96 ms fallback\nMean duration: {:.1f} ms | long: {} | short: {}\n",q.meanDurationMs,q.longEvents,q.shortEvents);
  report+=fmt::format("Random-effect filter: {} redundant SFX removed after mix validation\nOfficial songs scanned: {} | Song Triggers: {}\n",q.removedEvents,q.songsScanned,q.songEvents);
+ report+=fmt::format("Harmonic mismatch (lower is better): {:.4f}\nAnti-robotic: harmonic fitting, continuity penalty, band-balanced gain correction\nOfficial song search: verified 2000 / 800 ms fragments\n",q.harmonicError);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
