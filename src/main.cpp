@@ -124,7 +124,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.29\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.30\nLocal vocal recovery / section validation\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -143,7 +143,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("Speech-like windows: voiced {} | unvoiced/transient {} (not recognized phonemes)\nRetained voice-gap SFX: {} | sections retained {} | reverted {}\nTrial spectral {:.2f}% | envelope {:.2f}% | excess flatness {:.4f}\n",q.voicedWindows,q.consonantWindows,q.voiceAdditions,q.retainedSections,q.revertedSections,100*q.trialTimbre,100*q.trialEnvelope,q.trialRoughness);
  if(q.stemMode)report+=fmt::format("AI-separated input: vocals left / accompaniment right\nIndependent vocal triggers: {} | accompaniment triggers: {}\nIsolated vocal spectral similarity: {:.2f}% | envelope: {:.2f}% | level: {:+.2f} dB\nVocal fragments: 40 ms (72 ms fallback); native audio only\n",q.vocalTriggers,q.instrumentTriggers,100*q.isolatedVoiceSimilarity,100*q.isolatedVoiceEnvelope,q.isolatedVoiceLevelDb);
  else report+="AI stems not supplied: standard v0.1.25 reconstruction. Import a .sfxstems.wav file prepared using the external separator.\n";
- report+=fmt::format("ChatGPT AI parameter proposals: {} | accepted: {} (numeric diagnostics only)\n",q.aiTrials,q.aiAccepted);
+ report+=fmt::format("ChatGPT AI requests: {} | completed text responses: {} | invalid: {} | last HTTP: {}\nLocal native candidate edits: {} | accepted rounds: {} | applied edits: {} | rejected edits: {}\nAI status: {} (numeric diagnostics only)\n",q.aiTrials,q.aiResponses,q.aiInvalid,q.aiHttp,q.aiCandidates,q.aiAccepted,q.aiEdits,q.aiRejected,q.aiStatus);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -158,44 +158,70 @@ std::string aiToken,aiModel;
 int aiGeneration=0;
 #include "chatgpt_auth.inc"
 
-std::string readSSE(std::string const& body){
- std::istringstream lines(body);std::string line,out;bool completed=false;
- while(std::getline(lines,line)){if(!line.starts_with("data: "))continue;auto j=matjson::parse(line.substr(6));if(j.isErr())continue;auto e=j.unwrap();auto type=e["type"].asString().unwrapOr("");
-  if(type=="response.output_text.delta")out+=e["delta"].asString().unwrapOr("");
+struct AIReply{std::string text,status;int http=0;};
+AIReply readSSE(std::string const& body,int http){
+ AIReply r;r.http=http;r.status="incomplete stream";bool completed=false;
+ std::istringstream lines(body);std::string line;
+ while(std::getline(lines,line)){if(!line.starts_with("data:"))continue;auto j=matjson::parse(line.substr(5));if(j.isErr())continue;auto e=j.unwrap();auto type=e["type"].asString().unwrapOr("");
+  if(type=="response.output_text.delta")r.text+=e["delta"].asString().unwrapOr("");
   if(type=="response.completed")completed=true;
-  if(type=="response.failed"||type=="response.incomplete"||type=="error"||out.size()>16000)return {};
- }return completed?out:std::string{};
+  if(type=="response.failed"||type=="response.incomplete"||type=="error"){r.status=type;r.text.clear();return r;}
+  if(r.text.size()>16000){r.status="response too long";r.text.clear();return r;}
+ }
+ if(completed&&!r.text.empty())r.status="completed";else{r.text.clear();if(completed)r.status="completed without text";}
+ return r;
 }
-std::string askAI(std::string const& token,std::string const& model,std::string const& prompt){
- auto promise=std::make_shared<std::promise<std::string>>();auto future=promise->get_future();
+AIReply askAI(std::string const& token,std::string const& model,std::string const& prompt){
+ auto promise=std::make_shared<std::promise<AIReply>>();auto future=promise->get_future();
  geode::queueInMainThread([promise,token,model,prompt]{
-  auto body=matjson::makeObject({{"model",model},{"store",false},{"stream",true},{"input",matjson::Value::array()}});
+  auto body=matjson::makeObject({{"model",model},{"store",false},{"stream",true},{"instructions","Choose safe candidate indices for native audio reconstruction. Output only a JSON array of integer indices."},{"input",matjson::Value::array()}});
   body["input"].push(matjson::makeObject({{"role","user"},{"content",prompt}}));
   auto req=utils::web::WebRequest();req.header("Authorization","Bearer "+token).header("Content-Type","application/json").followRedirects(false).bodyJSON(body);
-  async::spawn(req.post("https://api.openai.com/v1/responses"),[promise](utils::web::WebResponse resp){try{promise->set_value(resp.code()==200?readSSE(resp.string().unwrapOr("")):std::string{});}catch(...){try{promise->set_value({});}catch(...){}}});
+  async::spawn(req.post("https://api.openai.com/v1/responses"),[promise](utils::web::WebResponse resp){try{
+   int http=resp.code();if(http==200)promise->set_value(readSSE(resp.string().unwrapOr(""),http));else{
+    std::string status=http==401?"authorization expired or invalid":http==403?"plan permission denied":http==429?"rate or usage limit":http==400?"request rejected":http>=500?"server error":"transport or HTTP error";
+    // Only allow known server error codes into the report; no credential/error body logging.
+    auto j=resp.json();if(j.isOk()){auto e=j.unwrap()["error"];auto code=e["code"].asString().unwrapOr("");if(code=="invalid_request_error"||code=="model_not_found"||code=="insufficient_quota"||code=="rate_limit_exceeded"||code=="invalid_api_key"||code=="unsupported_model")status+=" ("+code+")";}
+    promise->set_value({"",status,http});
+   }
+  }catch(...){try{promise->set_value({"","response parsing error",0});}catch(...){}}});
  });
- if(future.wait_for(std::chrono::seconds(120))!=std::future_status::ready)return {};
+ if(future.wait_for(std::chrono::seconds(120))!=std::future_status::ready)return {"","timeout",0};
  return future.get();
 }
 void optimizeAI(sfx::Result& result,std::vector<float> const& target,std::vector<sfx::Atom> const& bank,std::string const& token,std::string const& model){
  if(token.empty()||model.empty()||result.events.empty()||result.quality.stemMode)return;
- std::string history;int rejected=0;
- for(int attempt=0;attempt<3&&rejected<2;++attempt){
-  auto& q=result.quality;std::string prompt="You are a DSP parameter advisor. Only return a JSON array of four finite numbers 0.75 to 1.25 (gain multipliers for bass 0-150 Hz, low-mid 150-500, mid 500-2000, high 2000-12000). No markdown. Prioritize intelligibility of vocals, preserve the native SFX instrumental, avoid metallic sound. Local renderer checks your suggestion and rejects deterioration. You cannot hear this audio. ";
-  prompt+=fmt::format("Spectral similarity {:.5f}, voice-band {:.5f}, envelope {:.5f}, RMS dB {:.3f}. Target/reconstructed band power ratios: ",q.timbre,q.voiceBandSimilarity,q.envelope,q.rmsErrorDb);
-  for(int i=0;i<4;++i)prompt+=fmt::format("{:.5f} ",q.actual[i]/std::max(q.target[i],1e-12));
-  prompt+=history;++result.quality.aiTrials;
-  auto answer=askAI(token,model,prompt);if(answer.empty())break;
-  auto parsed=matjson::parse(answer);if(parsed.isErr()){++rejected;history+=" Previous answer invalid.";continue;}
-  auto arr=parsed.unwrap().asArray();if(arr.isErr()||arr.unwrap().size()!=4){++rejected;continue;}
-  sfx::BandValues gains{};bool valid=true;
-  for(size_t i=0;i<4;++i){auto n=arr.unwrap()[i].asDouble();if(n.isErr()){valid=false;break;}gains[i]=n.unwrap();}
-  if(!valid){++rejected;continue;}
-  bool accepted=sfx::applyAIProfile(result,target,bank,gains);
-  if(accepted){++result.quality.aiAccepted;rejected=0;}else ++rejected;
-  history+=fmt::format(" Trial [{:.3f},{:.3f},{:.3f},{:.3f}]: {}.",gains[0],gains[1],gains[2],gains[3],accepted?"accepted":"rejected");
+ result.quality.aiStatus="searching local candidates";
+ std::string history;int noProgress=0;
+ for(int attempt=0;attempt<5&&noProgress<3;++attempt){
+  auto choices=sfx::proposeAI(result,target,bank,attempt);result.quality.aiCandidates+=int(choices.size());
+  if(choices.empty()){result.quality.aiStatus="no locally improving candidates";++noProgress;continue;}
+  auto& q=result.quality;
+  std::string prompt="Select at most 12 of these independently tested candidate edits. Do not select multiple edits for the same event. Prioritize improved vocal structure and high frequency clarity without harming rhythm or introducing random effects. Positive voice/loss improvements are better; positive roughness delta is worse. Return only a JSON array of candidate indices, or [] if none. No invented indices. Audio is not sent. Section number is a 2s time block; four ratios represent reconstructed/original bass, low-mid, mid, high energy. ";
+  prompt+=fmt::format("Round {}. Global spectral {:.4f}, voice {:.4f}, envelope {:.4f}, RMS dB {:.3f}. Previous results: {}\n",attempt+1,q.timbre,q.voiceBandSimilarity,q.envelope,q.rmsErrorDb,history);
+  const char* kinds[]={"timing","duration","pitch","replace"};
+  for(size_t i=0;i<choices.size();++i){auto& x=choices[i];auto& old=result.events[x.eventIndex];auto& e=x.replacement;
+   prompt+=fmt::format("{} event {} section {} {} old id/pitch/ms {}/{}/{} -> {}/{}/{} crop {}-{} gain {:.3f}; local voice {:.4f} loss {:.4f} rough {:.4f}; section voice {:.3f}; ratios {:.3f} {:.3f} {:.3f} {:.3f}\n",i,x.eventIndex,x.section,kinds[x.kind],old.id,old.pitch,old.timeMs,e.id,e.pitch,e.timeMs,e.startMs,e.endMs,e.gain,x.voiceGain,x.lossGain,x.roughDelta,x.segmentVoice,x.ratios[0],x.ratios[1],x.ratios[2],x.ratios[3]);
+  }
+  ++result.quality.aiTrials;auto answer=askAI(token,model,prompt);result.quality.aiHttp=answer.http;result.quality.aiStatus=answer.status;
+  if(answer.text.empty())break;
+  ++result.quality.aiResponses;
+  auto parsed=matjson::parse(answer.text);if(parsed.isErr()){++result.quality.aiInvalid;++noProgress;result.quality.aiStatus="invalid JSON from model";continue;}
+  auto arr=parsed.unwrap().asArray();if(arr.isErr()||arr.unwrap().size()>12){++result.quality.aiInvalid;++noProgress;result.quality.aiStatus="invalid candidate list";continue;}
+  std::set<size_t> used;std::vector<sfx::AIEdit> edits;bool valid=true;
+  for(auto& item:arr.unwrap()){auto n=item.asDouble();if(n.isErr()||!std::isfinite(n.unwrap())||n.unwrap()<0||n.unwrap()>=choices.size()||std::floor(n.unwrap())!=n.unwrap()){valid=false;break;}auto x=choices[size_t(n.unwrap())];if(!used.insert(x.eventIndex).second){valid=false;break;}edits.push_back(x);}
+  if(!valid){++result.quality.aiInvalid;++noProgress;result.quality.aiStatus="invalid or duplicate candidate index";continue;}
+  if(edits.empty()){++noProgress;result.quality.aiStatus="model selected no edits";history+=" model selected none.";continue;}
+  int accepted=0;
+  if(sfx::applyAIEditBatch(result,target,bank,edits))accepted=int(edits.size());
+  else for(auto& x:edits){if(sfx::applyAIEditBatch(result,target,bank,{x}))++accepted;}
+  result.quality.aiEdits+=accepted;result.quality.aiRejected+=int(edits.size())-accepted;
+  if(accepted){++result.quality.aiAccepted;noProgress=0;result.quality.aiStatus="validated local corrections";}else{++noProgress;result.quality.aiStatus="rejected by local mix validation";}
+  history+=fmt::format(" round {}: {}/{} edits accepted.",attempt+1,accepted,edits.size());
  }
+ std::stable_sort(result.events.begin(),result.events.end(),[](auto& a,auto& b){return a.timeMs<b.timeMs;});
 }
+
 
 class $modify(SFXRebuilderUI, EditorUI) {
     struct Fields { unsigned long long serial=0; };

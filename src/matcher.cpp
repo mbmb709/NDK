@@ -1172,6 +1172,114 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
 
 // AI can propose bounded gain multipliers only. No untrusted source IDs,
 // executable code, or direct level edits are accepted from the service.
+// Create a bounded, measured set of individual native trigger edits.
+// The service selects indices from this list, never arbitrary IDs or coordinates.
+std::vector<AIEdit> proposeAI(const Result& r,const Samples& target,const std::vector<Atom>& bank,int round){
+ std::vector<AIEdit> output;if(target.empty()||r.events.empty()||r.quality.stemMode)return output;
+ SourceMap sources;for(auto& a:bank)sources.try_emplace(a.id,a.source);
+ Samples mix(target.size());renderVariant(r,sources,mix,0);
+ constexpr size_t section=rate*2;
+ struct Region{size_t start;double rank,voice;BandValues ratios;};
+ std::vector<Region> regions;
+ for(size_t p=0;p<target.size();p+=section){
+  size_t end=std::min(target.size(),p+section);double total=0,sim=0,weight=0;BandValues ta{},ma{};
+  for(size_t k=p;k<end;k+=rate/10){size_t n=std::min(size_t(rate/10),end-k);auto a=fft(target,k,n),b=fft(mix,k,n);
+   auto pa=bandPower(a),pb=bandPower(b);for(int i=0;i<4;++i){ta[i]+=pa[i];ma[i]+=pb[i];}
+   double e=0;for(int z=int(300.*fftSize/rate);z<int(6500.*fftSize/rate);++z)e+=a[z];
+   double w=std::sqrt(e);sim+=w*voiceSimilarity(a,b);weight+=w;total+=e;
+  }
+  if(weight<1e-7)continue;double voice=sim/weight;BandValues ratios{};for(int k=0;k<4;++k)ratios[k]=ma[k]/std::max(ta[k],1e-12);
+  double rank=(1-voice+.12*std::clamp(1-ratios[3],0.,1.))*std::sqrt(total);
+  regions.push_back({p,rank,voice,ratios});
+ }
+ std::stable_sort(regions.begin(),regions.end(),[](auto& a,auto& b){return a.rank>b.rank;});
+ // rotate the selected regions so repeated attempts do not target the same first slice.
+ if(regions.size()>6){size_t shift=(size_t(round)*6)%regions.size();std::rotate(regions.begin(),regions.begin()+shift,regions.end());regions.resize(6);}
+ std::map<int,std::vector<const Atom*>> index;
+ // Uniformly sample the full bank instead of just its first effects.
+ size_t stride=std::max(size_t(1),bank.size()/4500);
+ for(size_t k=0;k<bank.size();k+=stride){auto& a=bank[k];if(a.frameMs>=40&&a.vocal.voiceShare>.10f&&std::abs(a.pitch)<=10)index[a.frameMs].push_back(&a);}
+ for(auto& region:regions){
+  std::vector<std::pair<double,size_t>> events;
+  for(size_t i=0;i<r.events.size();++i){auto& e=r.events[i];size_t p=samplePos(e);if(e.id>=10000000||e.gain<.012f||p<region.start||p>=region.start+section)continue;
+   auto pcm=eventPCM(e,sources);if(pcm.size()<rate/50||pcm.size()>rate/4||p+pcm.size()>target.size())continue;
+   auto a=fft(pcm,0,pcm.size());auto t=fft(target,p,pcm.size());
+   auto profile=vocalProfile(t);double energy=0;for(int k=int(300.*fftSize/rate);k<int(6500.*fftSize/rate);++k)energy+=t[k];
+   double score=std::sqrt(energy)*(1-voiceSimilarity(t,a)+.15)*(.5+profile.voiceShare)*std::sqrt(e.gain);
+   events.emplace_back(score,i);
+  }
+  std::stable_sort(events.begin(),events.end(),[](auto& a,auto& b){return a.first>b.first;});
+  if(events.size()>5)events.resize(5);
+  for(auto [rank,i]:events){
+   auto old=r.events[i];auto original=eventPCM(old,sources);size_t p=samplePos(old);
+   size_t start=p>rate/100?p-rate/100:0,end=std::min(target.size(),p+original.size()+rate/40),n=end-start;
+   if(n<rate/50)continue;
+   Samples actual(mix.begin()+start,mix.begin()+end),without=actual;
+   for(size_t k=0;k<original.size()&&p-start+k<n;++k)without[p-start+k]-=old.gain*original[k];
+   auto wanted=fft(target,start,n);auto tex=texture(wanted);auto profile=vocalProfile(wanted);auto oldRaw=fft(actual,0,n);auto oldTex=texture(oldRaw);
+   double base=localMixLoss(wanted,tex,actual,n,&target,start),baseVoice=speechCost(wanted,oldRaw,profile);
+   std::array<AIEdit,4> best{};std::array<double,4> score{};
+   auto consider=[&](Event e,int kind){
+    if(e.timeMs<0||e.startMs<0||e.endMs>e.sourceDuration||e.endMs<=e.startMs||e.speed<=0)return;
+    auto pcm=eventPCM(e,sources);size_t at=samplePos(e);if(pcm.empty()||at<start||at-start+pcm.size()>n)return;
+    double ab=0,bb=0;for(size_t k=0;k<pcm.size();++k){double a=target[at+k]-without[at-start+k],b=pcm[k];double da=a-(k?target[at+k-1]-without[at-start+k-1]:0.),db=b-(k?pcm[k-1]:0.);ab+=a*b+.55*da*db;bb+=b*b+.55*db*db;}
+    if(bb<1e-10)return;
+    double optimal=std::clamp(ab/bb,0.,1.);
+    for(double gain:{optimal,double(old.gain),std::min(1.,double(old.gain)*1.12)}){
+     if(gain<.008)continue;Samples trial=without;for(size_t k=0;k<pcm.size();++k)trial[at-start+k]+=float(gain)*pcm[k];
+     auto raw=fft(trial,0,n);auto tx=texture(raw);
+     double rough=std::max(0.,double(tx.flatness[0]-tex.flatness[0]))-std::max(0.,double(oldTex.flatness[0]-tex.flatness[0]));
+     if(rough>.003)continue;
+     double loss=localMixLoss(wanted,tex,trial,n,&target,start),voice=speechCost(wanted,raw,profile);
+     double improvement=(base-loss)+.65*(baseVoice-voice);
+     if(loss>base+.0005||voice>baseVoice+.0002||improvement<=std::max(.0008,score[kind]))continue;
+     e.gain=float(gain);score[kind]=improvement;
+     best[kind]={i,e,int(region.start/section),kind,baseVoice-voice,base-loss,rough,region.voice,region.ratios};
+    }
+   };
+   // Timing, crop duration, and native pitch/source replacement are distinct options.
+   for(int dt:{-6,-3,3,6}){auto e=old;e.timeMs+=dt;consider(e,0);}
+   for(int d:{-8,-4,4,8}){auto e=old;e.endMs+=int(std::lround(d*e.speed));e.fadeOut=std::min(e.fadeOut,std::max(1,int((e.endMs-e.startMs)/e.speed/2)));consider(e,1);}
+   int duration=int(std::lround(original.size()*1000./rate)),frame=duration<56?40:duration<84?72:duration<128?96:160;
+   auto spec=transform(frames(target,p,original.size()),0);Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,spec[z]));double norm=std::sqrt(std::max(dot(mag,mag),1e-12f));
+   std::vector<std::pair<double,const Atom*>> shortlist;
+   if(auto it=index.find(frame);it!=index.end())for(auto a:it->second){
+    if(a->id==old.id&&a->pitch==old.pitch)continue;
+    double sim=dot(mag,a->magnitude)/std::max(norm*a->magnitudeNorm,1e-12);
+    if(sim<.36||excessTexture(Texture{a->flatness,a->textureShare},tex)>.23)continue;
+    double fit=.55*sim+.45*vocalSimilarity(profile,a->vocal);
+    if(shortlist.size()<6||fit>shortlist.back().first){shortlist.emplace_back(fit,a);std::stable_sort(shortlist.begin(),shortlist.end(),[](auto& x,auto& y){return x.first>y.first;});if(shortlist.size()>6)shortlist.pop_back();}
+   }
+   for(auto [fit,a]:shortlist){auto e=old;e.id=a->id;e.pitch=a->pitch;e.speed=a->speed;e.startMs=a->startMs;e.endMs=e.startMs+int(std::lround(duration*e.speed));e.sourceDuration=int(a->source->size()*1000/rate);e.roughness=excessTexture(Texture{a->flatness,a->textureShare},tex);consider(e,a->id==old.id?2:3);}
+   for(int k=0;k<4;++k)if(score[k]>0)output.push_back(best[k]);
+  }
+ }
+ std::stable_sort(output.begin(),output.end(),[](auto& a,auto& b){return a.voiceGain+.5*a.lossGain>b.voiceGain+.5*b.lossGain;});
+ if(output.size()>48)output.resize(48);
+ return output;
+}
+bool applyAIEditBatch(Result& r,const Samples& target,const std::vector<Atom>& bank,const std::vector<AIEdit>& edits){
+ if(edits.empty()||target.empty()||r.quality.stemMode)return false;
+ SourceMap sources;for(auto& a:bank)sources.try_emplace(a.id,a.source);
+ Samples old(target.size()),trial(target.size());renderVariant(r,sources,old,0);auto candidate=r;
+ std::set<size_t> seen;
+ for(auto& edit:edits){
+  auto i=edit.eventIndex;auto& e=edit.replacement;
+  if(i>=r.events.size()||!seen.insert(i).second||!sources.contains(e.id)||e.id>=10000000||r.events[i].id>=10000000||e.timeMs<0||std::abs(e.timeMs-r.events[i].timeMs)>6||e.startMs<0||e.endMs<=e.startMs||e.endMs>int(sources.at(e.id)->size()*1000/rate)||!std::isfinite(e.speed)||e.speed<=0||!std::isfinite(e.gain)||e.gain<0||e.gain>1)return false;
+  candidate.events[i]=e;
+ }
+ renderVariant(candidate,sources,trial,0);protectPeaks(candidate,target,sources,trial,.96f);
+ auto before=guardMetrics(target,old),after=guardMetrics(target,trial);
+ auto score=[](GuardMetrics const& g){return g.voice+.6*g.timbre+.25*g.envelope-.025*g.voiceLevel-.02*g.volume-2*g.rough;};
+ if(score(after)<=score(before)+.000001||after.voice<before.voice-.0002||after.timbre<before.timbre-.001||after.rough>before.rough+.001||after.envelope<before.envelope-.002||after.volume>before.volume+.06)return false;
+ auto q=compareAudio(target,trial);auto& keep=candidate.quality;
+ keep.target=q.target;keep.actual=q.actual;keep.bandScore=q.bandScore;keep.waveform=q.waveform;keep.score=q.score;keep.timbre=q.timbre;keep.targetPeak=q.targetPeak;keep.actualPeak=q.actualPeak;keep.targetRms=q.targetRms;keep.actualRms=q.actualRms;keep.envelope=q.envelope;keep.multiscale=q.multiscale;keep.targetFlatness=q.targetFlatness;keep.actualFlatness=q.actualFlatness;keep.voiceBandSimilarity=after.voice;keep.rmsErrorDb=20*std::log10(std::max(q.actualRms,1e-12)/std::max(q.targetRms,1e-12));keep.stressPeak=candidate.stressPeak;
+ keep.meanDurationMs=0;keep.longEvents=keep.shortEvents=0;std::vector<std::pair<size_t,int>> boundaries;double activeSamples=0;
+ for(auto& e:candidate.events){double duration=double(e.endMs-e.startMs)/e.speed;keep.meanDurationMs+=duration;if(duration>=140)++keep.longEvents;if(duration<=80)++keep.shortEvents;size_t p=samplePos(e),end=std::min(target.size(),p+size_t(std::lround(duration*rate/1000)));if(p<end){boundaries.emplace_back(p,1);boundaries.emplace_back(end,-1);activeSamples+=end-p;}}
+ keep.meanDurationMs/=candidate.events.size();keep.averageVoices=activeSamples/target.size();std::sort(boundaries.begin(),boundaries.end());int active=0;keep.peakVoices=0;for(auto [pos,d]:boundaries){active+=d;keep.peakVoices=std::max(keep.peakVoices,active);}
+ candidate.fit=q.score;r=std::move(candidate);return true;
+}
+
 bool applyAIProfile(Result& r,const Samples& target,const std::vector<Atom>& bank,const BandValues& gains){
  if(r.events.empty()||target.empty()||r.quality.stemMode)return false;
  for(auto x:gains)if(!std::isfinite(x)||x<.75||x>1.25)return false;

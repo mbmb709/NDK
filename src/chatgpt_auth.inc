@@ -107,7 +107,7 @@ void discover(std::string token,int gen){
   auto j=resp.json();if(j.isErr()){finish("Invalid model catalog.");return;}auto list=j.unwrap()["models"].asArray();if(list.isErr()){finish("No authorized model catalog.");return;}
   std::string chosen;for(auto& item:list.unwrap()){auto slug=get(item,"slug");if(get(item,"visibility")=="list"&&slug.starts_with("gpt-")&&!slug.contains("codex")){chosen=slug;break;}}
   if(chosen.empty()){finish("No compatible model available for this ChatGPT plan.");return;}
-  aiToken=std::move(token);aiModel=chosen;finish("ChatGPT connected: "+accountLabel+"\nUsing ChatGPT plan for up to 3 numeric optimization requests per ordinary import.");
+  aiToken=std::move(token);aiModel=chosen;finish("ChatGPT connected: "+accountLabel+"\nUsing ChatGPT plan for up to 5 numeric optimization requests per ordinary import.");
  });
 }
 void exchange(Attempt a,std::string code){
@@ -238,5 +238,5 @@ void configureAI(){
   createQuickPopup("Using ChatGPT plan","Connected account: "+accountLabel+"\nOnly numerical audio diagnostics are sent. No original audio is uploaded.","Manage usage","Disconnect",[](auto*,bool ok){if(ok)sfxauth::disconnect();else utils::web::openLinkInBrowser("https://chatgpt.com/#settings/Usage");});return;
  }
  aiToken.clear();aiModel.clear();
- createQuickPopup("Continue with ChatGPT","Authorize SFX Rebuilder in your browser. Eligible ChatGPT plans can power up to three numeric DSP optimization attempts per import. No API key or browser token needed. If the browser cannot reach 127.0.0.1, copy its full address, return to the game, and press Connect ChatGPT again.","Cancel","Continue with ChatGPT",[](auto*,bool ok){if(ok)sfxauth::begin(false);});
+ createQuickPopup("Continue with ChatGPT","Authorize SFX Rebuilder in your browser. Eligible ChatGPT plans can power up to five numeric DSP optimization attempts per import. No API key or browser token needed. If the browser cannot reach 127.0.0.1, copy its full address, return to the game, and press Connect ChatGPT again.","Cancel","Continue with ChatGPT",[](auto*,bool ok){if(ok)sfxauth::begin(false);});
 }

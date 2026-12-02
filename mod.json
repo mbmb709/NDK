@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.29",
+  "version": "v0.1.30",
   "developer": "SFX Lab",
-  "description": "ChatGPT OAuth with local callback recovery and 15-minute sign-in window."
+  "description": "ChatGPT guided native trigger edit selection, local segment validation, and explicit communication diagnostics."
 }
