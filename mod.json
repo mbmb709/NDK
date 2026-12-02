@@ -6,7 +6,7 @@
   },
   "id": "sfxlab.rebuilder",
   "name": "SFX Rebuilder",
-  "version": "v0.1.23",
+  "version": "v0.1.24",
   "developer": "SFX Lab",
-  "description": "Native SFX and official songs: conservative v0.1.21 baseline, tonal/transient-aware alternate fit and guarded quality selection."
+  "description": "Native audio reconstruction using cached formant-envelope and periodicity features, validated individual trigger substitutions, and local official song matching."
 }

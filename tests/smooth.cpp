@@ -47,5 +47,13 @@ int main(){
  for(auto& e:song.events)assert(e.id==10001234&&e.speed==1.f);
  assert(std::isfinite(single.quality.voiceBandSimilarity));
  assert(single.quality.voiceBandSimilarity+1e-8>=single.quality.baselineVoiceSimilarity);
+ assert(std::isfinite(single.quality.trialVoiceSimilarity));
+ assert(single.quality.vocalAtoms>=0);
+ std::vector<sfx::Atom> shortMusic;
+ std::vector<float> excerpt(official.begin(),official.begin()+sfx::rate);
+ bool memorySkip=false;
+ assert(sfx::addMusicIfMatching(shortMusic,10001234,official,excerpt,1024*1024,memorySkip));
+ auto shortSong=sfx::autoMatch(excerpt,shortMusic,96,48);
+ assert(shortSong.accepted&&shortSong.quality.songEvents>0);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }

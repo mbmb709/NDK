@@ -97,7 +97,7 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
   std::string level=(x>1e-15&&y>1e-15)?fmt::format("{:+.2f} dB",10*std::log10(y/x)):"N/A (silent band)";
   return fmt::format("{}: original {:.2f}% | reconstructed {:.2f}% | difference {:+.2f} pp | energy level {}\n",name,a,b,b-a,level);
  };
- std::string report=fmt::format("SFX Rebuilder v0.1.23\nAutomatic baseline / component comparison\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
+ std::string report=fmt::format("SFX Rebuilder v0.1.24\nAutomatic baseline / component comparison\nTriggers inserted: {} / {}\nAnalysis: mono, 24 kHz; simulated SFX mix, not recorded in-game playback.\nFrequency energy distribution (each file totals 100%):\n",inserted,planned);
  report+=row("Bass (<150 Hz)",q.target[0],q.actual[0]);
  report+=row("Mid (150-2000 Hz)",q.target[1]+q.target[2],q.actual[1]+q.actual[2]);
  report+=row("High (2000-12000 Hz)",q.target[3],q.actual[3]);
@@ -111,7 +111,8 @@ std::string frequencyReport(sfx::Quality const& q,size_t inserted,size_t planned
  report+=fmt::format("RMS level difference: {:+.2f} dB (simulated)\nNative SFX and official songs: exact source audio reproduction is not guaranteed.\n",q.rmsErrorDb);
  report+=fmt::format("Adaptive fragments: 72 / 160 ms, 96 ms fallback\nMean duration: {:.1f} ms | long: {} | short: {}\n",q.meanDurationMs,q.longEvents,q.shortEvents);
  report+=fmt::format("Random-effect filter: {} redundant SFX removed after mix validation\nOfficial songs scanned: {} | Song Triggers: {}\n",q.removedEvents,q.songsScanned,q.songEvents);
- report+=fmt::format("Component analysis: tonal / transient (not isolated vocal stems)\nSelected: {}\nVoice-band spectral similarity 300-3500 Hz: {:.2f}% | baseline {:.2f}%\n",q.alternateSelected?"component fit":"v0.1.21 baseline",100*q.voiceBandSimilarity,100*q.baselineVoiceSimilarity);
+ report+=fmt::format("Vocal profile: spectral envelope / harmonic spacing (not phoneme recognition)\nSelected: {}\nVoice-band spectral similarity 300-3500 Hz: {:.2f}% | baseline {:.2f}%\n",q.alternateSelected?"validated vocal substitutions":"v0.1.21 baseline",100*q.voiceBandSimilarity,100*q.baselineVoiceSimilarity);
+ report+=fmt::format("Vocal index representatives: {}\nReplacement trials: {} | retained: {}\nTrial voice-band similarity: {:.2f}%\nOfficial song memory skips: {} | searched local 2000 / 800 ms fragments\n",q.vocalAtoms,q.replacementTrials,q.replacements,100*q.trialVoiceSimilarity,q.songsMemorySkipped);
  if(inserted!=planned)report+="Warning: insertion count differs; spectral values describe the planned mix.\n";
  return report;
 }
@@ -139,7 +140,7 @@ class $modify(SFXRebuilderUI, EditorUI) {
         auto serial=m_fields->serial;auto diagnostics=fs::u8path(std::string(Mod::get()->getSaveDir().string()))/"diagnostics";
         auto manager=MusicDownloadManager::sharedState();
         std::map<int,fs::path> musicFiles;
-        if(auto downloaded=manager->getDownloadedSongs())for(unsigned i=0;i<downloaded->count()&&musicFiles.size()<8;++i){
+        if(auto downloaded=manager->getDownloadedSongs())for(unsigned i=0;i<downloaded->count();++i){
             auto info=static_cast<SongInfoObject*>(downloaded->objectAtIndex(i));
             if(!info||info->m_songID<10000000||info->m_isBlocked||!manager->getMusicObject(info->m_songID))continue;
             auto p=manager->pathForSong(info->m_songID);auto f=fs::u8path(std::string(p.c_str()));std::error_code ec;
@@ -158,12 +159,15 @@ class $modify(SFXRebuilderUI, EditorUI) {
                     System sys;if(FMOD::System_Create(&sys.p)!=FMOD_OK||!sys.p||sys.p->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT)!=FMOD_OK||sys.p->init(32,FMOD_INIT_NORMAL,nullptr)!=FMOD_OK)throw std::runtime_error("Cannot initialise audio decoder.");
                     auto target=decode(sys.p,selected,601);if(target.empty())throw std::runtime_error("Unsupported audio codec. Convert the file to WAV.");if(target.size()>600*sfx::rate)throw std::runtime_error("Maximum import duration is 10 minutes.");
                     std::vector<sfx::Atom> bank;int decoded=0;for(auto const& [id,p]:files){auto audio=decode(sys.p,p,120);if(!audio.empty()){++decoded;sfx::addAtoms(bank,id,audio,frame,overlap,speeds,7);sfx::addAtoms(bank,id,audio,72,24,speeds,7);sfx::addAtoms(bank,id,audio,160,48,speeds,8);}}
-                    for(auto const& [id,p]:musicFiles){auto audio=decode(sys.p,p,180);if(!audio.empty())sfx::addMusic(bank,id,std::move(audio));}
+                    int scannedSongs=0,skippedSongs=0;for(auto const& [id,p]:musicFiles){
+                     auto audio=decode(sys.p,p,600);if(audio.empty())continue;++scannedSongs;bool skipped=false;
+                     sfx::addMusicIfMatching(bank,id,std::move(audio),target,96ull*1024*1024,skipped);if(skipped)++skippedSongs;
+                    }
                     if(bank.empty())throw std::runtime_error("Could not decode any native audio in the library.");
                     auto result=sfx::autoMatch(target,bank,frame,overlap,[serial](int attempt,const sfx::Quality& q){
                         log::info("Auto Quality attempt {}: overall {:.3f}%, waveform {:.3f}%, bands {:.3f}/{:.3f}/{:.3f}/{:.3f}%",attempt,100*q.score,100*q.waveform,100*q.bandScore[0],100*q.bandScore[1],100*q.bandScore[2],100*q.bandScore[3]);
                         geode::queueInMainThread([serial,attempt,q]{if(EditorUI::get()&&serial==editorSerial)Notification::create(fmt::format("Reconstruction {} complete: {:.2f}%",attempt,q.score*100),NotificationIcon::Info)->show();});
-                    });if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
+                    });result.quality.songsScanned=scannedSongs;result.quality.songsMemorySkipped=skippedSongs;if(result.capped)throw std::runtime_error("Trigger budget exceeded. No objects were inserted.");
                     try{saveDiagnostics(diagnostics,files,bank,result,target.size());}catch(std::exception const& e){log::warn("SFX diagnostic export failed: {}",e.what());}
                     geode::queueInMainThread([serial,result=std::move(result),decoded,offset,diagnostics]() mutable {
                         busy=false;auto ui=EditorUI::get();if(!ui||serial!=editorSerial)return;

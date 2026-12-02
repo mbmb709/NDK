@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <map>
 #include <set>
+#include <tuple>
 namespace sfx {
 using Raw=std::array<float,fftSize/2>;
 using Frames=std::array<Raw,slices>;
@@ -44,6 +45,51 @@ static float excessTexture(const Texture& source,const Texture& target){
   loss+=excess*std::sqrt(source.share[b])*(b==0?1.8f:1.2f);
  }
  return std::clamp(loss,0.f,1.f);
+}
+// Coarse spectral-envelope (formant-region) descriptors and harmonic-spacing
+// evidence. These describe speech-like timbre, not phoneme recognition.
+static VocalProfile vocalProfile(const Raw& raw){
+ VocalProfile v;
+ double total=0,voice=0;for(float x:raw)total+=x;
+ constexpr double lo=280.,hi=3800.;
+ for(int k=1;k<fftSize/2;++k){
+  double hz=double(k)*rate/fftSize;if(hz<lo||hz>hi)continue;
+  voice+=raw[k];double pos=17*std::log(hz/lo)/std::log(hi/lo);int i=std::clamp(int(pos),0,17);
+  float frac=float(pos-i);v.envelope[i]+=raw[k]*(1-frac);if(i<17)v.envelope[i+1]+=raw[k]*frac;
+ }
+ v.voiceShare=float(voice/std::max(total,1e-14));
+ if(voice<1e-12)return v;
+ auto smooth=v.envelope;double sum=0;
+ for(int i=0;i<18;++i){double e=.6*v.envelope[i]+.2*v.envelope[std::max(0,i-1)]+.2*v.envelope[std::min(17,i+1)];smooth[i]=float(std::sqrt(e));sum+=e;}
+ for(int i=0;i<18;++i)v.envelope[i]=smooth[i]/float(std::sqrt(std::max(sum,1e-14)));
+ // Search a comb of resolved partials. Require several harmonic peaks
+ // above their inter-harmonic neighborhoods to avoid treating a lone tone as a voice.
+ double best=0;
+ for(int f=int(std::ceil(80.*fftSize/rate));f<=int(450.*fftSize/rate);++f){
+  double peak=0,valley=0;int count=0,supported=0;
+  for(int harmonic=2;harmonic<=12;++harmonic){
+   int k=f*harmonic;if(k>=int(3800.*fftSize/rate))break;
+   if(k<int(280.*fftSize/rate))continue;
+   double p=std::max({raw[k-1],raw[k],raw[k+1]});
+   double n=.5*(raw[k-f/2]+raw[k+f/2]);double w=1/std::sqrt(double(harmonic));
+   peak+=w*p;valley+=w*n;++count;
+   if(p>2*n&&p>voice*.003)++supported;
+  }
+  if(count<3||supported<3)continue;
+  double contrast=std::max(0.,(peak-valley)/std::max(peak+valley,1e-14));
+  double q=contrast*std::min(1.,peak/std::max(voice*.25,1e-14))*std::min(1.,supported/5.);
+  if(q>best){best=q;v.fundamental=float(f*double(rate)/fftSize);}
+ }
+ v.periodicity=float(best);return v;
+}
+static double vocalSimilarity(const VocalProfile& a,const VocalProfile& b){
+ double env=0;for(int i=0;i<18;++i)env+=a.envelope[i]*b.envelope[i];
+ double pitch=1.;
+ if(a.periodicity>.25f&&b.periodicity>.25f&&a.fundamental>0&&b.fundamental>0){
+  double cents=1200*std::abs(std::log2(a.fundamental/b.fundamental));pitch=std::exp(-cents/280.);
+ }
+ double periodicity=1-std::abs(a.periodicity-b.periodicity);
+ return std::clamp(.72*env+.18*pitch+.10*periodicity,0.,1.);
 }
 static Frames frames(const std::vector<float>& a,size_t start,size_t len){
     return {fft(a,start,len),fft(a,start,len/2),fft(a,start+len/2,len-len/2)};
@@ -106,13 +152,13 @@ void addAtoms(std::vector<Atom>& bank,int id,const std::vector<float>& a,int fra
    if(norm<1e-12f||wn<1e-8f)continue;
    if(bank.size()>=90000)throw std::runtime_error("SFX index exceeds the device memory safety limit. Use a smaller local library.");
    Spectrum magnitude{};for(size_t z=0;z<spec.size();++z)magnitude[z]=std::sqrt(std::max(0.f,spec[z]));float magnitudeNorm=std::sqrt(std::max(dot(magnitude,magnitude),1e-12f));
-   bank.push_back({id,start,start+sourceMs,2*pi-12,magnitude,magnitudeNorm,speed,tex.flatness,tex.share,source,frameMs,fade});
+   bank.push_back({id,start,start+sourceMs,2*pi-12,magnitude,magnitudeNorm,speed,tex.flatness,tex.share,source,frameMs,fade,vocalProfile(raw[0])});
   }
  }
 }
 
 void addMusic(std::vector<Atom>& bank,int id,std::vector<float> audio){
- if(id<10000000||audio.size()<size_t(rate*2))return;
+ if(id<10000000||audio.size()<size_t(rate*8/10))return;
  auto source=std::make_shared<const std::vector<float>>(std::move(audio));
  Atom a{};a.id=id;a.source=source;a.frameMs=0;a.speed=1.f;a.endMs=int(source->size()*1000/rate);bank.push_back(std::move(a));
 }
@@ -731,8 +777,8 @@ static MusicFeature musicFeature(const Samples& x,size_t p){
 }
 static float musicSim(const MusicFeature& a,const MusicFeature& b){float d=0;for(size_t k=0;k<a.size();++k)d+=a[k]*b[k];return d;}
 struct SongChoice { Event event{};double score=0; };
-static std::vector<Event> selectMusic(const Samples& target,const std::vector<Atom>& bank){
- constexpr size_t step=rate/10,block=rate*2,framesPerBlock=20;
+static std::vector<Event> selectMusic(const Samples& target,const std::vector<Atom>& bank,int durationMs=2000,const std::vector<Event>& occupied={}){
+ constexpr size_t step=rate/10;const size_t block=size_t(rate)*durationMs/1000,framesPerBlock=block/step;
  size_t blocks=target.size()/block;if(!blocks)return {};
  std::vector<MusicFeature> goal;for(size_t p=0;p<target.size();p+=step)goal.push_back(musicFeature(target,p));
  std::vector<SongChoice> best(blocks);
@@ -741,9 +787,10 @@ static std::vector<Event> selectMusic(const Samples& target,const std::vector<At
   std::vector<MusicFeature> feats;for(size_t p=0;p<src.size();p+=step)feats.push_back(musicFeature(src,p));
   for(size_t j=0;j<blocks;++j){
    size_t t=j*block,fi=j*framesPerBlock;
+   if(std::any_of(occupied.begin(),occupied.end(),[&](const Event& e){size_t begin=samplePos(e),end=begin+size_t(e.endMs-e.startMs)*rate/1000;return t<end&&t+block>begin;}))continue;
    std::vector<std::pair<float,size_t>> top;
    for(size_t q=0;q+block<=src.size();q+=step){
-    size_t si=q/step;float score=0;for(int z:{0,5,10,15})score+=musicSim(goal[fi+z],feats[si+z]);
+    size_t si=q/step;float score=0;for(size_t z:{size_t(0),framesPerBlock/4,framesPerBlock/2,3*framesPerBlock/4})score+=musicSim(goal[fi+z],feats[si+z]);
     if(score<3.65f)continue;
     if(top.size()<5){top.emplace_back(score,q);std::sort(top.begin(),top.end(),std::greater<>());}
     else if(score>top.back().first){top.back()={score,q};std::sort(top.begin(),top.end(),std::greater<>());}
@@ -761,18 +808,18 @@ static std::vector<Event> selectMusic(const Samples& target,const std::vector<At
      double corr=ab/std::sqrt(std::max(aa*bb,1e-18));
      if(corr>bestCorr&&bb>1e-9){bestCorr=corr;aligned=off;gain=ab/bb;}
     }
-    if(bestCorr<.72||gain<.04||gain>1.10)continue;
+    if(bestCorr<(durationMs<1000?.82:.72)||gain<.04||gain>1.10)continue;
     // Verify every 100 ms slice at the refined offset, including quiet passages.
     double avg=0,minSim=1;for(size_t z=0;z<framesPerBlock;++z){auto f=musicFeature(src,aligned+z*step);double s=musicSim(goal[fi+z],f);avg+=s;minSim=std::min(minSim,s);}
-    avg/=framesPerBlock;if(avg<.955||minSim<.78)continue;
+    avg/=framesPerBlock;if(avg<(durationMs<1000?.965:.955)||minSim<.78)continue;
     int start=int(std::lround(double(aligned)*1000/rate));
-    if(size_t(start+2000)*rate/1000>src.size())continue;
-    Event e{atom.id,int(t*1000/rate),start,start+2000,0,0,20,20,float(std::min(1.,gain)),1.f,int(src.size()*1000/rate),0};
+    if(size_t(start+durationMs)*rate/1000>src.size())continue;
+    Event e{atom.id,int(t*1000/rate),start,start+durationMs,0,0,20,20,float(std::min(1.,gain)),1.f,int(src.size()*1000/rate),0};
     // Verify that the actual native integer-millisecond crop improves waveform
     // and envelope, not merely its averaged spectral fingerprint.
     Samples actual(block);auto local=e;local.timeMs=0;renderEvent(actual,src,local);
     double signal=0,error=0;for(size_t k=0;k<block;++k){double a=target[t+k],d=a-actual[k];signal+=a*a;error+=d*d;}
-    double reduction=1-error/std::max(signal,1e-12);if(reduction<.35)continue;
+    double reduction=1-error/std::max(signal,1e-12);if(reduction<(durationMs<1000?.48:.35))continue;
     double score=.60*reduction+.40*avg;
     if(score>best[j].score)best[j]={e,score};
    }
@@ -789,6 +836,14 @@ static std::vector<Event> selectMusic(const Samples& target,const std::vector<At
 }
 // Compare whole-track metrics on the same input and simulated native mixer.
 // The alternate is never accepted just because its added objective is smaller.
+bool addMusicIfMatching(std::vector<Atom>& bank,int id,std::vector<float> audio,const Samples& target,size_t memoryLimit,bool& memorySkipped){
+ memorySkipped=false;std::vector<Atom> temp;addMusic(temp,id,std::move(audio));if(temp.empty())return false;
+ auto found=selectMusic(target,temp,2000);if(found.empty())found=selectMusic(target,temp,800);
+ if(found.empty())return false;
+ size_t bytes=temp[0].source->size()*sizeof(float);for(auto& x:bank)if(!x.frameMs)bytes+=x.source->size()*sizeof(float);
+ if(bytes>memoryLimit){memorySkipped=true;return false;}
+ bank.push_back(std::move(temp[0]));return true;
+}
 struct GuardMetrics{double voice=0,voiceLevel=0,rough=0,volume=0,timbre=0,envelope=0;};
 static GuardMetrics guardMetrics(const Samples& target,const Samples& mix){
  GuardMetrics g;auto q=compareAudio(target,mix);g.timbre=q.timbre;g.envelope=q.envelope;
@@ -807,6 +862,95 @@ static bool acceptAlternate(const GuardMetrics& base,const GuardMetrics& next){
  return next.voice>=base.voice+.001&&next.voiceLevel<=base.voiceLevel+.05&&next.rough<=base.rough+.001
   &&next.volume<=base.volume+.03&&next.timbre>=base.timbre&&next.envelope>=base.envelope-.002;
 }
+// Bounded speech-like index, grouped by source, pitch and native duration.
+// Only existing native events are substituted. All changes are measured against
+// the actual overlapping PCM, with the original v0.1.21 anti-random loss as a gate.
+struct ReplacementStats{int tried=0,accepted=0,indexed=0;};
+static ReplacementStats refineVocalEvents(Result& r,const Samples& target,const std::vector<Atom>& bank,const SourceMap& sources,Samples& mix){
+ ReplacementStats stats;
+ std::map<std::tuple<int,int,int>,const Atom*> representatives;
+ for(auto& a:bank){
+  if(!a.frameMs||a.vocal.voiceShare<.10f)continue;
+  auto key=std::make_tuple(a.id,a.pitch,a.frameMs);auto it=representatives.find(key);
+  auto quality=[](const Atom& x){return x.vocal.voiceShare*(.5f+.5f*x.vocal.periodicity)/(1+.5f*x.flatness[0]);};
+  if(it==representatives.end()||quality(a)>quality(*it->second))representatives[key]=&a;
+ }
+ std::map<int,std::vector<const Atom*>> index;
+ for(auto& [key,a]:representatives)index[a->frameMs].push_back(a);
+ for(auto& [duration,list]:index){
+  std::stable_sort(list.begin(),list.end(),[](auto a,auto b){return a->vocal.voiceShare*(.5+a->vocal.periodicity)>b->vocal.voiceShare*(.5+b->vocal.periodicity);});
+  if(list.size()>1800)list.resize(1800);stats.indexed+=int(list.size());
+ }
+ for(int pass=0;pass<2;++pass){
+  for(size_t j=0;j<r.events.size();++j){
+   size_t i=pass?r.events.size()-1-j:j;auto old=r.events[i];
+   if(old.id>=10000000||old.gain<.012f)continue;
+   auto previous=eventPCM(old,sources);size_t start=samplePos(old),n=previous.size();
+   if(n<rate/25||start+n>mix.size())continue;
+   int duration=int(std::lround(1000.*n/rate));int frame=duration<84?72:duration<128?96:160;
+   auto it=index.find(frame);if(it==index.end())continue;
+   auto wanted=frames(target,start,n);auto tex=texture(wanted[0]);auto profile=vocalProfile(wanted[0]);
+   if(profile.voiceShare<.10f)continue;
+   Samples actual(mix.begin()+start,mix.begin()+start+n),without=actual;
+   for(size_t k=0;k<n;++k)without[k]-=old.gain*previous[k];
+   auto original=transform(wanted,0);Spectrum mag{};for(size_t z=0;z<mag.size();++z)mag[z]=std::sqrt(std::max(0.f,original[z]));
+   float norm=std::sqrt(std::max(dot(mag,mag),1e-12f));
+   // Evaluate source crops with compatible timbre and harmonic spacing first.
+   std::vector<std::pair<double,const Atom*>> best;
+   for(auto a:it->second){
+    if(std::abs(a->pitch)>8&&profile.periodicity>.3f)continue;
+    double spectral=dot(mag,a->magnitude)/std::max(norm*a->magnitudeNorm,1e-12f);
+    double rough=excessTexture(Texture{a->flatness,a->textureShare},tex);
+    if(spectral<.30||rough>.30)continue;
+    double score=.60*vocalSimilarity(profile,a->vocal)+.40*spectral-.22*rough;
+    if(best.size()<5||score>best.back().first){
+     best.emplace_back(score,a);std::stable_sort(best.begin(),best.end(),[](auto& x,auto& y){return x.first>y.first;});if(best.size()>5)best.pop_back();
+    }
+   }
+   auto voiceCost=[&](const Raw& raw){auto vp=vocalProfile(raw);double energyA=0,energyB=0;
+    for(int k=int(300.*fftSize/rate);k<int(3500.*fftSize/rate);++k){energyA+=wanted[0][k];energyB+=raw[k];}
+    double level=std::sqrt(energyB/std::max(energyA,1e-12))-1;
+    return .55*(1-voiceSimilarity(wanted[0],raw))+.30*(1-vocalSimilarity(profile,vp))+.15*level*level;
+   };
+   auto oldRaw=fft(actual,0,n);auto oldTex=texture(oldRaw);
+   double oldLoss=localMixLoss(wanted[0],tex,actual,n,&target,start),oldVoice=voiceCost(oldRaw);
+   double bestCost=oldLoss+.45*oldVoice;Event selected=old;Samples chosen;
+   auto consider=[&](Event e){
+    auto pcm=eventPCM(e,sources);if(pcm.size()!=n&&std::abs(int(pcm.size())-int(n))>rate/1000)return;
+    pcm.resize(n,0.f);double ab=0,bb=0;
+    for(size_t k=0;k<n;++k){
+     double a=target[start+k]-without[k],b=pcm[k];double da=a-(k?target[start+k-1]-without[k-1]:0.),db=b-(k?pcm[k-1]:0.);
+     ab+=a*b+.7*da*db;bb+=b*b+.7*db*db;
+    }
+    if(bb<1e-10)return;
+    double optimal=std::clamp(ab/bb,0.,1.);
+    for(double gain:{optimal,std::clamp(double(old.gain)*.8,0.,1.),std::clamp(double(old.gain),0.,1.),std::clamp(double(old.gain)*1.15,0.,1.)}){
+     if(gain<.012)continue;Samples trial=without;for(size_t k=0;k<n;++k)trial[k]+=float(gain)*pcm[k];
+     auto raw=fft(trial,0,n);auto trialTex=texture(raw);
+     if(trialTex.flatness[0]>std::max(oldTex.flatness[0],tex.flatness[0])+.003f)continue;
+     double loss=localMixLoss(wanted[0],tex,trial,n,&target,start);double voice=voiceCost(raw);++stats.tried;
+     double cost=loss+.45*voice;
+     if(loss>oldLoss+.0005||voice>oldVoice-.0005||cost>=bestCost-.0003)continue;
+     e.gain=float(gain);selected=e;chosen=std::move(trial);bestCost=cost;
+    }
+   };
+   // First allow improvements in the original event's source crop and gain.
+   for(int shift:{0,-2,2,-4,4}){auto e=old;e.startMs+=shift;e.endMs+=shift;if(e.startMs>=0&&e.endMs<=e.sourceDuration)consider(e);}
+   for(auto [score,a]:best){
+    for(int shift:{0,-2,2}){
+     Event e=old;e.id=a->id;e.pitch=a->pitch;e.speed=a->speed;e.startMs=a->startMs+shift;
+     e.sourceDuration=int(a->source->size()*1000/rate);e.endMs=e.startMs+int(std::lround(duration*e.speed));
+     e.roughness=excessTexture(Texture{a->flatness,a->textureShare},tex);
+     if(e.startMs>=0&&e.endMs<=e.sourceDuration)consider(e);
+    }
+   }
+   if(!chosen.empty()){r.events[i]=selected;std::copy(chosen.begin(),chosen.end(),mix.begin()+start);++stats.accepted;}
+  }
+  // Re-render between passes to remove rounding/truncation drift.
+  renderVariant(r,sources,mix,0);
+ }
+ return stats;
+}
 Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,int frameMs,int overlapMs,const std::function<void(int,const Quality&)>& progress){
  Result result;if(audio.empty()||bank.empty())return result;
  SourceMap sources;for(auto& b:bank)sources.try_emplace(b.id,b.source);
@@ -816,7 +960,9 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  tuning.cleanTexture=true;tuning.trueMix=true;tuning.adaptiveFrames=true;tuning.rejectRandom=true;
  tuning.bassPower=1.+.18*std::clamp(shares[0]/.45,0.,1.); // adapt the experimentally derived correction to the track
  // Reconstruct exactly once, retaining the per-track calibration and internal polishing.
- auto songs=selectMusic(audio,bank);
+ auto songs=selectMusic(audio,bank,2000);
+ auto shorter=selectMusic(audio,bank,800,songs);songs.insert(songs.end(),shorter.begin(),shorter.end());
+ std::stable_sort(songs.begin(),songs.end(),[](auto& a,auto& b){return a.timeMs<b.timeMs;});
  Samples musicMix(audio.size(),0.f),residual=audio;
  for(auto& e:songs)renderEvent(musicMix,*sources.at(e.id),e);
  for(size_t i=0;i<residual.size();++i)residual[i]-=musicMix[i];
@@ -827,24 +973,22 @@ Result autoMatch(const std::vector<float>& audio,const std::vector<Atom>& bank,i
  renderVariant(result,sources,rendered,0);
  if(!songs.empty())protectPeaks(result,audio,sources,rendered,.96f);
  auto baseline=guardMetrics(audio,rendered);bool alternateSelected=false;auto selected=baseline;
- // Avoid a duplicate full reconstruction if there are no native SFX atoms.
+ // Refit individual existing triggers rather than recreating an unrelated noisy mix.
+ ReplacementStats stats;double trialVoice=baseline.voice;
  if(std::any_of(bank.begin(),bank.end(),[](auto& a){return a.frameMs>0;})){
-  Tuning alternate=tuning;alternate.componentFit=true;
-  alternate.priority[1]*=1.12;alternate.priority[2]*=1.20;
-  // Do not increase artificial treble to hide missing vocals.
-  alternate.bassPower=1.+.04*std::clamp(shares[0]/.45,0.,1.);
-  auto candidate=match(residual,bank,frameMs,7,0,overlapMs,.96f,.36f,alternate);
-  candidate.events.insert(candidate.events.end(),songs.begin(),songs.end());
-  std::stable_sort(candidate.events.begin(),candidate.events.end(),[](auto& a,auto& b){return a.timeMs<b.timeMs;});
-  Samples trial(audio.size());renderVariant(candidate,sources,trial,0);
-  if(!songs.empty())protectPeaks(candidate,audio,sources,trial,.96f);
-  auto metrics=guardMetrics(audio,trial);
+  auto candidate=result;Samples trial=rendered;
+  stats=refineVocalEvents(candidate,audio,bank,sources,trial);
+  pruneRandom(candidate,audio,sources,trial);
+  protectPeaks(candidate,audio,sources,trial,.96f);
+  finishVolume(candidate,audio,sources,trial,tuning.bassPower,.96f);
+  auto metrics=guardMetrics(audio,trial);trialVoice=metrics.voice;
   if(!candidate.events.empty()&&!candidate.capped&&acceptAlternate(baseline,metrics)){
-   result=std::move(candidate);rendered=std::move(trial);tuning=alternate;selected=metrics;alternateSelected=true;
+   result=std::move(candidate);rendered=std::move(trial);selected=metrics;alternateSelected=true;
   }
  }
  result.quality=compareAudio(audio,rendered);
  result.quality.alternateSelected=alternateSelected;result.quality.voiceBandSimilarity=selected.voice;result.quality.baselineVoiceSimilarity=baseline.voice;
+ result.quality.trialVoiceSimilarity=trialVoice;result.quality.replacementTrials=stats.tried;result.quality.replacements=alternateSelected?stats.accepted:0;result.quality.vocalAtoms=stats.indexed;
  result.quality.stressPeak=result.stressPeak;result.quality.bassCompensationDb=10*std::log10(tuning.bassPower);result.quality.textureCorrection=result.textureCorrection;
  std::vector<std::pair<size_t,int>> boundaries;boundaries.reserve(result.events.size()*2);double voiceTime=0;
  for(auto& e:result.events){size_t p=samplePos(e),end=std::min(audio.size(),p+size_t(std::lround(double(e.endMs-e.startMs)*rate/(1000*e.speed))));if(p>=end)continue;boundaries.emplace_back(p,1);boundaries.emplace_back(end,-1);voiceTime+=end-p;}
