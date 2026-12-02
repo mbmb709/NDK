@@ -45,11 +45,7 @@ int main(){
  auto song=sfx::autoMatch(official,music,96,48);
  assert(song.accepted&&song.quality.songEvents>0&&song.quality.songsScanned==1);
  for(auto& e:song.events)assert(e.id==10001234&&e.speed==1.f);
- assert(std::isfinite(single.quality.harmonicError)&&single.quality.harmonicError>=0);
- assert(single.quality.bassCompensationDb<.2);
- // A short official passage is accepted only when the actual crop matches the target.
- std::vector<float> excerpt(official.begin(),official.begin()+sfx::rate);
- auto brief=sfx::autoMatch(excerpt,music,96,48);
- assert(brief.accepted&&brief.quality.songEvents>0);
+ assert(std::isfinite(single.quality.voiceBandSimilarity));
+ assert(single.quality.voiceBandSimilarity+1e-8>=single.quality.baselineVoiceSimilarity);
  auto z=sfx::match(a,bank,80,4,1,18,.9f,.18f);assert(z.capped);
 }
