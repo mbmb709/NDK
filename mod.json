@@ -1,12 +1,12 @@
 {
-  "geode": "5.11.2",
+  "geode": "6.1.0",
   "gd": {
-    "win": "2.2081",
-    "android": "2.2081"
+    "win": "2.2091",
+    "android": "2.2091"
   },
-  "id": "schematic.image-editor",
-  "name": "Image & Schematic Editor",
-  "version": "v0.2.3",
-  "developer": "Community Prototype",
-  "description": "Image Size adjustable from 120 to 3840 level units, with larger live Preview and matching imported object size. Includes 1024px detail, Smooth, Adaptive Max Merge and object safety limit."
+  "id": "cosmicfox.classic-exporter",
+  "name": "RobTop Classic Exporter",
+  "version": "v1.0.0",
+  "developer": "Cosmic Fox",
+  "description": "Exports local official Classic level strings into a ZIP for personal analysis."
 }
