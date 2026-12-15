@@ -60,7 +60,7 @@ final class Label {
    }
    int H=b-t+1,W=r-l+1,score=Math.abs(t+b-2*target)+Math.abs(l+r-width);
    if(H<Math.max(22,width/32)||H>width/4||W<H||W>width*.98||n<.48*W*H||score>=best)continue;
-   int pad=Math.max(2,H/7),left=l+pad,right=r-pad,top=t+pad,bottom=b-pad;
+   int pad=Math.max(2,H/5),left=l+pad,right=r-pad,top=t+pad,bottom=b-pad;
    int minX=right,maxX=left,minY=bottom,maxY=top,count=0;
    for(int y=top;y<=bottom;y++)for(int x=left;x<=right;x++){
     int c=px[y*width+x];
