@@ -21,10 +21,9 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 public class Lens extends Service {
  MediaProjection mp; VirtualDisplay display; ImageReader reader; TextRecognizer ocr;
  WindowManager wm; WindowManager.LayoutParams p; TextView chip; SharedPreferences prefs;
- Map<String,String> cities=new HashMap<>();
+ Label db;
  int w,h; float density; boolean busy,closed; long last,seen;
  public IBinder onBind(Intent i){return null;}
- String key(String s){return Normalizer.normalize(s,Normalizer.Form.NFD).toLowerCase(Locale.ROOT).replaceAll("[^a-z]","");}
  public int onStartCommand(Intent intent,int flags,int id){
   if(intent==null || "stop".equals(intent.getAction())){stopSelf();return START_NOT_STICKY;}
   if(mp!=null)return START_NOT_STICKY;
@@ -37,15 +36,7 @@ public class Lens extends Service {
    Intent grant=intent.getParcelableExtra("grant");
    mp=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,grant);
    mp.registerCallback(new MediaProjection.Callback(){public void onStop(){stopSelf();}},new Handler(Looper.getMainLooper()));
-   try(BufferedReader br=new BufferedReader(new InputStreamReader(getAssets().open("cities.txt"),"UTF-8"))){
-    String line;
-    while((line=br.readLine())!=null){
-     String iso=line.substring(0,2);
-     String country=new Locale("",iso).getDisplayCountry(new Locale("ro"));
-     switch(iso){case "US":country="SUA";break;case "GB":country="Regatul Unit";break;case "XK":country="Kosovo";break;case "PS":country="Palestina";break;case "CD":country="R.D. Congo";break;case "CG":country="Rep. Congo";break;case "AE":country="Emiratele Arabe Unite";break;}
-     for(String city:line.substring(3).split("[|]"))cities.put(key(city),country);
-    }
-   }
+   db=new Label(this);
    prefs=getSharedPreferences("lens",0);wm=getSystemService(WindowManager.class);
    DisplayMetrics dm=new DisplayMetrics();wm.getDefaultDisplay().getRealMetrics(dm);
    w=dm.widthPixels;h=dm.heightPixels;density=dm.density;
@@ -84,14 +75,15 @@ public class Lens extends Service {
  }
  final Handler ui=new Handler(Looper.getMainLooper());
  boolean detail,pending,queued;
- String result="",info="Se caută…";
+ String current="";
  void style(){
-  chip.setTextSize(detail?13:10);chip.setTextColor(detail?Color.WHITE:0xc9ffffff);
-  GradientDrawable d=new GradientDrawable();d.setColor(detail?0xd0103831:0x350f2630);
-  d.setCornerRadius(dp(8));chip.setBackground(d);
+  chip.setTextSize(detail?11:10);
+  chip.setTextColor(Color.WHITE);
+  chip.setBackgroundColor(Color.TRANSPARENT);
+  chip.setAlpha(.57f);
  }
  void show(){
-  String value=detail?info+(result.isEmpty()?"":" → "+result):(result.isEmpty()?"·":result);
+  String value=current.isEmpty()?"·":(detail?db.names.get(current)+" → ":"")+db.countries.get(current);
   if(!value.contentEquals(chip.getText()))chip.setText(value);
  }
  // Delay acquisition, never discard the last frame when the screen stops moving.
@@ -99,7 +91,7 @@ public class Lens extends Service {
   pending=true;
   if(closed||busy||queued)return;
   queued=true;
-  ui.postDelayed(()->{queued=false;pending=false;if(!closed)read();},Math.max(0,last+300-SystemClock.elapsedRealtime()));
+  ui.postDelayed(()->{queued=false;pending=false;if(!closed)read();},Math.max(0,last+240-SystemClock.elapsedRealtime()));
  }
  void read(){
   try(Image im=reader.acquireLatestImage()){
@@ -119,84 +111,28 @@ public class Lens extends Service {
      rgb[y*width+x]=c;if((c&0xf0f0f0)!=0)black=false;
     }
    }
-   if(black){result="";info="Captură neagră";show();return;}
-   int target=center-top;
-   int start=-1,best=Integer.MAX_VALUE,a=0,b=0;
-   // The light interior is vertically continuous even where the letters interrupt it.
-   int radius=width/16;
-   for(int y=0;y<=height;y++){
-    int count=0;
-    if(y<height)for(int x=width/2-radius;x<width/2+radius;x++)if(white(rgb[y*width+x]))count++;
-    if(count>radius*0.68){if(start<0)start=y;}
-    else if(start>=0){
-     int len=y-start,dist=Math.abs((start+y)/2-target);
-     if(len>w/26 && len<w/5 && dist<best){best=dist;a=start;b=y;}
-     start=-1;
-    }
-   }
-   Bitmap clean=null;
-   if(b>a){
-    int len=b-a,l=width/2,r=l;
-    for(int y=a+len/5;y<b-len/5;y+=Math.max(1,len/14)){
-     int i=width/2,j=i;
-     while(i>0&&white(rgb[y*width+i]))i--;
-     while(j<width-1&&white(rgb[y*width+j]))j++;
-     if(j-i>r-l){l=i;r=j;}
-    }
-    int pad=len/7;
-    if(r-l>len && r-l>2*pad+32){
-     clean=Bitmap.createBitmap(rgb,(a+pad)*width+l+pad,width,r-l-2*pad,len-2*pad,Bitmap.Config.ARGB_8888);
-    }
-   }
-   Bitmap band=Bitmap.createBitmap(rgb,width,height,Bitmap.Config.ARGB_8888);
-   scan(clean==null?band:clean,clean==null?null:band,"");
-  }catch(RuntimeException e){fail("Captură "+e.getClass().getSimpleName());}
+   Bitmap label=black?null:Label.crop(rgb,width,height,center-top);
+   if(label==null){finishScan(null);return;}
+   scan(label,false);
+  }catch(RuntimeException e){finishScan(null);}
  }
- void fail(String error){busy=false;result="";info=error;show();if(pending)schedule();}
- String lookup(String raw){
-  String k=key(raw),exact=cities.get(k);
-  if(exact!=null||k.length()<5||k.length()>32)return exact;
-  String match=null;
-  for(String name:cities.keySet()){
-   if(Math.abs(name.length()-k.length())>1||name.length()<5)continue;
-   int i=0,j=0,errors=0;
-   while(i<k.length()&&j<name.length()){
-    if(k.charAt(i)==name.charAt(j)){i++;j++;continue;}
-    if(++errors>1)break;
-    if(k.length()>=name.length())i++;
-    if(k.length()<=name.length())j++;
-   }
-   if(errors+k.length()-i+name.length()-j<=1){
-    String country=cities.get(name);
-    if(match!=null&&!match.equals(country))return null;
-    match=country;
-   }
-  }
-  return match;
+ void finishScan(String k){
+  busy=false;
+  if(closed)return;
+  current=k==null?"":k;
+  show();
+  if(pending)schedule();
  }
- void scan(Bitmap src,Bitmap fallback,String prior){
+ void scan(Bitmap src,boolean retry){
   busy=true;
-  float scale=fallback==null?Math.min(2f,1700f/src.getWidth()):Math.min(3f,Math.min(160f/src.getHeight(),1900f/src.getWidth()));
-  Bitmap input=Bitmap.createScaledBitmap(src,Math.round(src.getWidth()*scale),Math.round(src.getHeight()*scale),true);
-  ocr.process(InputImage.fromBitmap(input,0)).addOnCompleteListener(task->{
+  ocr.process(InputImage.fromBitmap(src,0)).addOnCompleteListener(task->{
    if(closed)return;
-   if(!task.isSuccessful()){fail("OCR indisponibil");return;}
-   String answer=null,raw=task.getResult().getText().trim().replace('\n',' ');
-   outer:for(Text.TextBlock block:task.getResult().getTextBlocks()){
-    for(Text.Line line:block.getLines()){
-     answer=lookup(line.getText());
-     if(answer!=null){raw=line.getText();break outer;}
-    }
-    answer=lookup(block.getText());if(answer!=null)break;
-   }
-   if(answer==null&&fallback!=null){scan(fallback,null,raw);return;}
-   busy=false;
-   if(!prior.isEmpty()&&answer==null)raw=prior;
-   info=raw.isEmpty()?"Fără text":raw.substring(0,Math.min(32,raw.length()));
-   result=answer==null?"":answer;show();if(pending)schedule();
+   String k=task.isSuccessful()?db.match(task.getResult().getText()):null;
+   if(k==null&&!retry){
+    try{scan(Label.contrast(src),true);}catch(RuntimeException ex){finishScan(null);}
+   }else finishScan(k);
   });
  }
- boolean white(int c){return Color.red(c)>220&&Color.green(c)>220&&Color.blue(c)>220;}
  public void onDestroy(){
   closed=true;ui.removeCallbacksAndMessages(null);if(display!=null)display.release();if(reader!=null)reader.close();if(mp!=null)mp.stop();
   if(ocr!=null)ocr.close();if(chip!=null&&chip.isAttachedToWindow())wm.removeView(chip);
