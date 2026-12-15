@@ -1,0 +1,200 @@
+AL Tirana
+AD Andorra la Vella
+AT Viena|Vienna|Wien
+BY Minsk
+BE Bruxelles|Brussels|Brussel
+BA Sarajevo
+BG Sofia
+HR Zagreb
+CY Nicosia
+CZ Praga|Prague|Praha
+DK Copenhaga|Copenhagen
+EE Tallinn|Talin
+FI Helsinki
+FR Paris
+DE Berlin
+GR Atena|Athens
+HU Budapesta|Budapest
+IS Reykjavik
+IE Dublin
+IT Roma|Rome
+XK Pristina|Prishtina
+LV Riga
+LI Vaduz
+LT Vilnius
+LU Luxemburg|Luxembourg
+MT Valletta
+MD Chișinău|Kishinev
+MC Monaco
+ME Podgorica
+NL Amsterdam|Haga|The Hague
+MK Skopje
+NO Oslo
+PL Varșovia|Warsaw|Warszawa
+PT Lisabona|Lisbon|Lisboa
+RO București|Bucharest
+RU Moscova|Moscow|Moskva
+SM San Marino
+RS Belgrad|Belgrade|Beograd
+SK Bratislava
+SI Ljubljana
+ES Madrid
+SE Stockholm
+CH Berna|Bern|Berne
+UA Kiev|Kyiv
+GB Londra|London
+VA Vatican|Vatican City|Cetatea Vaticanului
+AF Kabul
+AM Erevan|Yerevan
+AZ Baku
+BH Manama
+BD Dhaka|Dacca
+BT Thimphu
+BN Bandar Seri Begawan
+KH Phnom Penh
+CN Beijing|Peking
+GE Tbilisi
+IN New Delhi|Delhi
+ID Jakarta|Nusantara
+IR Teheran|Tehran
+IQ Bagdad|Baghdad
+IL Ierusalim|Jerusalem|Tel Aviv
+JP Tokyo|Tokio
+JO Amman
+KZ Astana|Nur Sultan
+KW Kuwait|Kuwait City
+KG Bișkek|Bishkek
+LA Vientiane
+LB Beirut
+MY Kuala Lumpur|Putrajaya
+MV Malé
+MN Ulaanbaatar|Ulan Bator
+MM Naypyidaw|Nay Pyi Taw
+NP Kathmandu|Katmandu
+KP Phenian|Pyongyang
+OM Muscat|Mascat
+PK Islamabad
+PS Ramallah|East Jerusalem|Ierusalimul de Est|Ierusalim de Est
+PH Manila
+QA Doha
+SA Riad|Riyadh
+SG Singapore
+KR Seul|Seoul
+LK Colombo|Sri Jayawardenepura Kotte|Sri Jayewardenepura Kotte|Kotte
+SY Damasc|Damascus
+TW Taipei
+TJ Dușanbe|Dushanbe
+TH Bangkok
+TL Dili
+TR Ankara
+TM Așgabat|Ashgabat
+AE Abu Dhabi
+UZ Tașkent|Tashkent
+VN Hanoi
+YE Sana'a|Sanaa|Aden
+DZ Alger|Algiers
+AO Luanda
+BJ Porto Novo|Cotonou
+BW Gaborone
+BF Ouagadougou
+BI Gitega|Bujumbura
+CV Praia
+CM Yaoundé
+CF Bangui
+TD N'Djamena
+KM Moroni
+CG Brazzaville
+CD Kinshasa
+CI Yamoussoukro|Abidjan
+DJ Djibouti
+EG Cairo
+GQ Malabo|Ciudad de la Paz
+ER Asmara
+SZ Mbabane|Lobamba
+ET Addis Abeba|Addis Ababa
+GA Libreville
+GM Banjul
+GH Accra
+GN Conakry
+GW Bissau
+KE Nairobi
+LS Maseru
+LR Monrovia
+LY Tripoli
+MG Antananarivo
+MW Lilongwe
+ML Bamako
+MR Nouakchott
+MU Port Louis
+MA Rabat
+MZ Maputo
+NA Windhoek
+NE Niamey
+NG Abuja
+RW Kigali
+ST São Tomé
+SN Dakar
+SC Victoria
+SL Freetown
+SO Mogadishu|Mogadiscio
+ZA Pretoria|Cape Town|Bloemfontein
+SS Juba
+SD Khartoum|Khartum
+TZ Dodoma|Dar es Salaam
+TG Lomé
+TN Tunis
+UG Kampala
+ZM Lusaka
+ZW Harare
+AG Saint John's|St John's
+BS Nassau
+BB Bridgetown
+BZ Belmopan
+CA Ottawa
+CR San José
+CU Havana|La Habana
+DM Roseau
+DO Santo Domingo
+SV San Salvador
+GD St George's|Saint George's
+GT Ciudad de Guatemala|Guatemala City|Guatemala
+HT Port au Prince
+HN Tegucigalpa
+JM Kingston
+MX Ciudad de México|Mexico City|Mexico
+NI Managua
+PA Panama City|Ciudad de Panamá|Panama
+KN Basseterre
+LC Castries
+VC Kingstown
+TT Port of Spain|Port of Spain Trinidad
+US Washington|Washington DC
+AR Buenos Aires
+BO Sucre|La Paz
+BR Brasília
+CL Santiago|Santiago de Chile
+CO Bogotá
+EC Quito
+GY Georgetown
+PY Asunción
+PE Lima
+SR Paramaribo
+UY Montevideo
+VE Caracas
+AU Canberra
+FJ Suva
+KI Tarawa|South Tarawa|Tarawa de Sud
+MH Majuro
+FM Palikir
+NR Yaren
+NZ Wellington
+PW Ngerulmud|Melekeok
+PG Port Moresby
+WS Apia
+SB Honiara
+TO Nuku'alofa
+TV Funafuti
+VU Port Vila
+GL Nuuk
+FO Tórshavn
+PR San Juan
