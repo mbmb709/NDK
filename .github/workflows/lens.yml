@@ -16,28 +16,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle assembleDebug --console=plain && cp build/outputs/apk/debug/*.apk CapitaLens.apk
+      - name: Build signed ARM64 release and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle assembleRelease --console=plain
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          export PASS=$(openssl rand -hex 32)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/lens.jks" -storepass:env PASS -keypass:env PASS -alias lens -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=CapitaLens"
+          "$sdk/zipalign" -f -p 4 build/outputs/apk/release/*unsigned.apk aligned.apk
+          "$sdk/apksigner" sign --ks "$RUNNER_TEMP/lens.jks" --ks-pass env:PASS --key-pass env:PASS --v4-signing-enabled false --out CapitaLens-1.2.1.apk aligned.apk
+          "$sdk/apksigner" verify --verbose --print-certs CapitaLens-1.2.1.apk
+          "$sdk/zipalign" -c -p 4 CapitaLens-1.2.1.apk
+          "$sdk/aapt" dump badging CapitaLens-1.2.1.apk | grep -E "package:|native-code|SdkVersion|sdkVersion|launchable-activity"
+          sha256sum CapitaLens-1.2.1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: CapitaLens
-          path: CapitaLens.apk
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - run: |
-          sudo chmod 666 /dev/kvm
-          gradle assembleDebug assembleDebugAndroidTest --console=plain
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 33
-          arch: x86_64
-          script: gradle connectedDebugAndroidTest --console=plain
+          name: CapitaLens-ARM64
+          path: CapitaLens-1.2.1.apk

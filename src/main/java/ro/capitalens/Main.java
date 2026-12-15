@@ -24,7 +24,7 @@ public class Main extends Activity {
   sc.setBackgroundColor(0xffeff8f4);box.setPadding(dp(24),dp(50),dp(24),dp(46));setContentView(sc);
   int ink=0xff103831,green=0xff006454;
   label("●   GEOGRAFIE   /   OFFLINE",13,green);
-  label("CapitaLens 1.2",30,ink).setTypeface(null,1);
+  label("CapitaLens 1.2.1",30,ink).setTypeface(null,1);
   TextView demo=label("Test local • Abuja",18,green);demo.setOnClickListener(v->test(demo));
   label("Ține telefonul vertical. Alege întregul ecran, apoi deschide harta. Trage caseta în locul dorit. Țara apare automat. Atinge pentru a vedea și capitala. Ține apăsat o secundă pentru oprire.",16,ink);
   label("Android transmite ecranul aplicației. Căutăm local eticheta în jurul benzii alese, fără să salvăm imaginile. Oprește citirea înainte să deschizi date private.",14,ink);
