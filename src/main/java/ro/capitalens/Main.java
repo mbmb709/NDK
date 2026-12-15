@@ -24,10 +24,10 @@ public class Main extends Activity {
   sc.setBackgroundColor(0xffeff8f4);box.setPadding(dp(24),dp(50),dp(24),dp(46));setContentView(sc);
   int ink=0xff103831,green=0xff006454;
   label("●   GEOGRAFIE   /   OFFLINE",13,green);
-  label("CapitaLens",36,ink).setTypeface(null,1);
+  label("CapitaLens Mini",30,ink).setTypeface(null,1);
   label("Abuja   →   Nigeria",23,green);
-  label("Ține telefonul vertical. Alege întregul ecran, apoi deschide harta. Trage caseta în locul dorit. O atingere schimbă mărimea.",16,ink);
-  label("Android transmite ecranul aplicației. Citim local doar banda aleasă, fără să salvăm imaginile. Oprește citirea înainte să deschizi date private.",14,ink);
+  label("Ține telefonul vertical. Alege întregul ecran, apoi deschide harta. Trage caseta în locul dorit. Atinge pentru a vedea textul citit și țara. Ține apăsat o secundă pentru oprire.",16,ink);
+  label("Android transmite ecranul aplicației. Căutăm local eticheta în jurul benzii alese, fără să salvăm imaginile. Oprește citirea înainte să deschizi date private.",14,ink);
   TextView pos=label("",15,green);SeekBar bar=new SeekBar(this);box.addView(bar);bar.setMax(92);
   bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onProgressChanged(SeekBar s,int i,boolean user){pos.setText("Centrul benzii la "+(i+4)+"% de sus  •  implicit 91%");prefs.edit().putInt("pos",i+4).apply();}
