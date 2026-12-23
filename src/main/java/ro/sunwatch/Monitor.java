@@ -66,7 +66,7 @@ public class Monitor extends Service {
             double available=Math.min(exported,Math.min(pv-load+Math.min(0,bat),exported-Math.max(0,bat)));
             if((Double.isFinite(imported)&&imported>30)||(Double.isFinite(wire)&&exported>30&&wire>30))available=0;
             boolean fresh=time<=now+60000&&now-time<=900000;
-            String report=date(time)+(fresh?"":" · citire veche")+"\nPanouri "+fmt(pv/1000)+" kW  ·  Casă "+fmt(load/1000)+" kW\nBaterie "+fmt(soc)+"%  ·  "+(bat<=0?"încărcare ":"descărcare ")+fmt(Math.abs(bat)/1000)+" kW\nExport "+fmt(exported/1000)+" kW  ·  Import "+fmt(imported/1000)+" kW";
+            String report="Verificat la "+date(now)+"\nDate Deye: "+date(time)+(fresh?"":" · citire veche")+"\nPanouri "+fmt(pv/1000)+" kW  ·  Casă "+fmt(load/1000)+" kW\nBaterie "+fmt(soc)+"%  ·  "+(bat<=0?"încărcare ":"descărcare ")+fmt(Math.abs(bat)/1000)+" kW\nExport "+fmt(exported/1000)+" kW  ·  Import "+fmt(imported/1000)+" kW";
             JSONArray old=new JSONArray(p.getString("samples","[]")),samples=new JSONArray();long newest=0,surplusAt=0;double peak=0;
             for(int i=0;i<old.length();i++){JSONObject x=old.getJSONObject(i);long t=x.getLong("t");if(now-t>7L*86400000)continue;samples.put(x);newest=Math.max(t,newest);if(x.optDouble("w",0)>peak){peak=x.getDouble("w");surplusAt=t;}}
             if(fresh&&time>newest){JSONObject x=new JSONObject().put("t",time).put("report",report);if(Double.isFinite(available)){x.put("w",Math.max(0,available));if(available>peak){peak=available;surplusAt=time;}}samples.put(x);}
@@ -76,11 +76,23 @@ public class Monitor extends Service {
     }
     double number(String text){Matcher m=Pattern.compile("[-+]?\\d[\\d,]*(?:\\.\\d+)?").matcher(text);return m.find()?Double.parseDouble(m.group().replace(",","")):Double.NaN;}
     String normalized(String s){return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+"," ").trim();}
+    double usdRate() throws Exception {
+        try {
+            Document rates=Jsoup.connect("https://www.bnr.ro/nbrfxrates.xml").timeout(15000).parser(org.jsoup.parser.Parser.xmlParser()).get();
+            Element rate=rates.selectFirst("Rate[currency=USD]"), cube=rates.selectFirst("Cube[date]");
+            if(rate==null||cube==null)throw new Exception("BNR incomplet");
+            double fx=Double.parseDouble(rate.text());
+            if(!Double.isFinite(fx)||fx<=0||java.time.LocalDate.parse(cube.attr("date")).isBefore(java.time.LocalDate.now().minusDays(7)))throw new Exception("BNR invalid");
+            return fx;
+        }catch(Exception e){
+            JSONObject data=new JSONObject(Jsoup.connect("https://api.frankfurter.dev/v1/latest?base=USD&symbols=RON").ignoreContentType(true).timeout(15000).execute().body());
+            double fx=data.getJSONObject("rates").getDouble("RON");
+            if(!Double.isFinite(fx)||fx<=0||java.time.LocalDate.parse(data.getString("date")).isBefore(java.time.LocalDate.now().minusDays(7)))throw new Exception("Curs USD indisponibil");
+            return fx;
+        }
+    }
     void market(long now,double peak,long sampleTime)throws Exception{
-        Document rates=Jsoup.connect("https://www.bnr.ro/nbrfxrates.xml").timeout(15000).get();
-        double fx=Double.parseDouble(rates.selectFirst("Rate[currency=USD]").text());
-        String rateDay=rates.selectFirst("Cube[date]").attr("date");
-        if(java.time.LocalDate.parse(rateDay).isBefore(java.time.LocalDate.now().minusDays(7)))throw new Exception("curs valutar vechi");
+        double fx=usdRate();
         String source="https://www.coinwarz.com/miners"; Document cw=Jsoup.connect(source).timeout(18000).get();
         String body=cw.text();Matcher tariff=Pattern.compile("Electricity\\s*\\$\\s*([0-9.]+)\\s*/\\s*kWh",Pattern.CASE_INSENSITIVE).matcher(body);
         if(!tariff.find())throw new Exception("tariful sursei nu poate fi verificat");
