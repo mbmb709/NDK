@@ -10,11 +10,33 @@ import org.jsoup.nodes.*;
 import org.jsoup.select.*;
 import org.json.*;
 
-public class Monitor extends JobService {
-    static final ExecutorService queue=Executors.newSingleThreadExecutor();
+public class Monitor extends Service {
+    private final ScheduledExecutorService queue=Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> timer;
     SharedPreferences p;
-    public boolean onStartJob(JobParameters j){p=getSharedPreferences("solar",0);queue.execute(()->{try{check();}finally{jobFinished(j,false);}});return true;}
-    public boolean onStopJob(JobParameters j){return true;}
+    @Override public android.os.IBinder onBind(Intent intent){return null;}
+    @Override public int onStartCommand(Intent intent,int flags,int startId){
+        p=getSharedPreferences("solar",0);
+        if(intent!=null && "STOP".equals(intent.getAction())){
+            p.edit().putBoolean("enabled",false).putString("market","Monitorizare oprită.").apply();
+            stopSelf();return START_NOT_STICKY;
+        }
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("monitor","Monitorizare la 1 minut",NotificationManager.IMPORTANCE_LOW));
+        int pi=PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT;
+        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,Home.class),pi);
+        PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,Monitor.class).setAction("STOP"),pi);
+        startForeground(23,new Notification.Builder(this,"monitor").setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setContentTitle("Monitor Deye activ").setContentText("Verificări la aproximativ 1 minut")
+            .setContentIntent(open).setOngoing(true).addAction(android.R.drawable.ic_delete,"Oprește",stop).build());
+        if(!p.getBoolean("enabled",false)){stopSelf();return START_NOT_STICKY;}
+        if(timer==null) timer=queue.scheduleAtFixedRate(this::check,0,60,TimeUnit.SECONDS);
+        return START_STICKY;
+    }
+    @Override public void onDestroy(){
+        if(timer!=null)timer.cancel(true);
+        queue.shutdownNow();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
+    }
     String fmt(double v){return Double.isFinite(v)?String.format(Locale.US,"%.2f",v):"—";}
     String date(long t){return new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(new Date(t));}
     boolean notifyUser(String id,String title,String body){

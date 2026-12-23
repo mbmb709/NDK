@@ -35,12 +35,12 @@ public class Home extends Activity {
     void button(String text,View.OnClickListener action){Button b=new Button(this);b.setText(text);box.addView(b);b.setOnClickListener(action);}
     public void onCreate(Bundle b){super.onCreate(b);p=getSharedPreferences("solar",0);
         ScrollView scroll=new ScrollView(this);box=new LinearLayout(this);box.setOrientation(1);int pad=(int)(20*getResources().getDisplayMetrics().density);box.setPadding(pad,pad,pad,pad);scroll.addView(box);setContentView(scroll);
-        label("Monitor solar",32);label("Producție și alerte pentru minere",18);report=label("",16);
+        label("Monitor Deye · 1 minut",32);label("Producție și alerte pentru minere",18);report=label("",16);
         label("Conectare Deye OpenAPI · Europa",22);station=new EditText(this);station.setHint("ID centrală");station.setInputType(2);station.setText(p.getString("station",""));box.addView(station);
         token=new EditText(this);token.setHint(p.contains("token")?"Token salvat · lasă gol pentru a-l păstra":"Access token Deye OpenAPI");token.setInputType(129);box.addView(token);
         label("Folosește tokenul OpenAPI cu acces la citirea centralei. La expirare, introdu un token nou. Export 0,70 lei/kWh · import 1,60 lei/kWh.",14);
         button("Deschide portalul Deye",v->startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://developer.deyecloud.com/"))));
-        button("Activează și verifică acum",v->startMonitor());button("Oprește monitorizarea",v->{getSystemService(JobScheduler.class).cancelAll();p.edit().putString("market","Monitorizare oprită.").apply();});
+        button("Activează și verifică acum",v->startMonitor());button("Oprește monitorizarea",v->{p.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,Monitor.class));p.edit().putString("market","Monitorizare oprită.").apply();});
     }
     void startMonitor(){try{
         String id=station.getText().toString().trim();Long.parseLong(id);
@@ -50,10 +50,9 @@ public class Home extends Activity {
         if(!t.isEmpty())edit.putString("token",secret(t,true));
         edit.putString("station",id).apply();token.setText("");
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);
-        ComponentName service=new ComponentName(this,Monitor.class);JobScheduler jobs=getSystemService(JobScheduler.class);
-        int periodic=jobs.schedule(new JobInfo.Builder(21,service).setRequiredNetworkType(1).setPersisted(true).setPeriodic(3600000).build());
-        int now=jobs.schedule(new JobInfo.Builder(22,service).setRequiredNetworkType(1).setMinimumLatency(0).build());
-        Toast.makeText(this,periodic==1&&now==1?"Verificare programată":"Android a refuzat programarea",Toast.LENGTH_LONG).show();
+        p.edit().putBoolean("enabled",true).apply();
+        startForegroundService(new Intent(this,Monitor.class));
+        Toast.makeText(this,"Verificare activă la 1 minut",Toast.LENGTH_LONG).show();
     }catch(Exception e){Toast.makeText(this,"Verifică ID-ul și tokenul.",Toast.LENGTH_LONG).show();}}
     protected void onResume(){super.onResume();redraw.run();}protected void onPause(){timer.removeCallbacks(redraw);super.onPause();}
 }
